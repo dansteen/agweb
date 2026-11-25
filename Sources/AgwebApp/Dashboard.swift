@@ -65,34 +65,50 @@ struct DashboardView: View {
         let tabs = newest.sorted { (place[$0.id] ?? .max) < (place[$1.id] ?? .max) }
         let usage = showUsage ? model.processes : [:]
         let sharing = Dictionary(grouping: tabs.map(\.processID), by: { $0 }).mapValues(\.count)
-        ScrollView {
-            if tabs.isEmpty {
-                Text("No tabs yet").foregroundStyle(.secondary).padding(40)
-            }
-            LazyVGrid(columns: grid, spacing: 18) {
-                ForEach(tabs) { tab in
-                    let pid = tab.processID
-                    TabTile(tab: tab, displayed: model.displayedTabID == tab.id, usage: usage[pid]?.usage, shared: (sharing[pid] ?? 0) > 1,
-                            scale: textSize.scale) {
-                        model.onCloseTab?(tab)
-                    }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            model.dashboardOpen = false
-                            model.display(tab.id)
-                        }
+        GeometryReader { proxy in
+            ScrollView {
+                if tabs.isEmpty {
+                    Text("No tabs yet").foregroundStyle(.secondary).padding(40)
                 }
+                LazyVGrid(columns: grid(for: tabs.count, in: proxy.size), spacing: 18) {
+                    ForEach(tabs) { tab in
+                        let pid = tab.processID
+                        TabTile(tab: tab, displayed: model.displayedTabID == tab.id, usage: usage[pid]?.usage, shared: (sharing[pid] ?? 0) > 1,
+                                scale: textSize.scale) {
+                            model.onCloseTab?(tab)
+                        }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                model.dashboardOpen = false
+                                model.display(tab.id)
+                            }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity)
+                .animation(.default, value: tabs.map(\.id))
             }
-            .padding(16)
-            .animation(.default, value: tabs.map(\.id))
         }
         .onHover { inside in frozen = inside ? tabs.map(\.id) : nil }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var grid: [GridItem] {
-        columns > 0 ? Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns)
-            : [GridItem(.adaptive(minimum: 260, maximum: 520), spacing: 16, alignment: .top)]
+    /// Automatic columns grow the tiles to fill the window: each tile as wide as the width and the height allow, at the
+    /// column count that makes it biggest. Too many tabs for that at the 260 pt minimum scroll instead.
+    private func grid(for count: Int, in size: CGSize) -> [GridItem] {
+        if columns > 0 { return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns) }
+        let width = size.width - 32, height = size.height - 32
+        let caption = 64 * textSize.scale, minimum: CGFloat = 260
+        let widest = max(1, min(count, Int((width + 16) / (minimum + 16))))
+        // Not the fewest columns that fit: in a tall window one squeezed column of four can fit, yet two of two are larger.
+        let best = (1...widest).map { cols -> (cols: Int, tile: CGFloat) in
+            let rows = (count + cols - 1) / cols
+            let byWidth = (width - 16 * CGFloat(cols - 1)) / CGFloat(cols)
+            let byHeight = ((height - 18 * CGFloat(rows - 1)) / CGFloat(rows) - caption) * 16 / 10
+            return (cols, min(byWidth, byHeight))
+        }.max { $0.tile < $1.tile }!
+        if best.tile >= minimum { return Array(repeating: GridItem(.fixed(best.tile), spacing: 16, alignment: .top), count: best.cols) }
+        return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: widest)
     }
 }
 
