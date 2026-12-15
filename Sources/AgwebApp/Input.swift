@@ -78,7 +78,7 @@ enum NativeInput {
     private static func mouse(_ type: NSEvent.EventType, _ webView: WKWebView, _ cssPoint: CGPoint, _ viewportHeight: CGFloat,
                               clickCount: Int = 1, held: Held = Held()) throws -> NSEvent {
         guard let window = webView.window else { throw Failure("tab has no window to receive input") }
-        let scale = webView.pageZoom * webView.magnification
+        let scale = webView.pageZoom * webView.magnification * MainWindow.viewScale(webView)
         // Under a full-size content view WebKit insets the page below the toolbar; the viewport starts there.
         let topInset = max(0, webView.bounds.height - viewportHeight * scale)
         var point = CGPoint(x: cssPoint.x * scale, y: cssPoint.y * scale + topInset)

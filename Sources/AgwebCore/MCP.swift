@@ -6,7 +6,8 @@ import Foundation
 ///
 /// A shell agent can already run anything; an MCP client can't, so the tool must not hand it more than a browser:
 /// commands that hit every agent or the install are refused, `--secret-cmd` (a shell command) and `--secret-file` are
-/// refused, and every file path, read or written, stays inside `files`. Navigating to a local file counts as reading it.
+/// refused, and every file path the call names, read or written, stays inside `files` (navigating to a local file counts
+/// as reading it). Downloads nobody named go to `downloads`, as in any browser.
 public struct MCPServer: Sendable {
     public typealias Runner = @Sendable (_ argv: [String]) -> (ok: Bool, output: String)
 
@@ -37,13 +38,18 @@ public struct MCPServer: Sendable {
     static let maxImageBytes = 4_500_000
 
     let files: URL
+    /// Where downloads nobody named go, as from the CLI. A page's download lands there in any browser, so it is not
+    /// held to `files`; a --download-dir the call names is.
+    let downloads: URL
     let version: String
     let usage: String
     let run: Runner
 
     /// `files`: the one folder the tool's paths may name; relative paths are inside it.
-    public init(files: URL, version: String, usage: String, run: @escaping Runner) {
+    public init(files: URL, downloads: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"),
+                version: String, usage: String, run: @escaping Runner) {
         self.files = Self.resolved(files.standardizedFileURL)
+        self.downloads = downloads.standardizedFileURL
         self.version = version
         self.usage = usage
         self.run = run
@@ -98,7 +104,8 @@ public struct MCPServer: Sendable {
         a URL, snapshot to get [ref=eN] handles, act on refs (click, fill, select, press), read the ### Changes in \
         each reply instead of snapshotting again, and close the workspace when done. For a login, MFA code or \
         CAPTCHA, use ask: the person does it and clicks Done. A named profile (options.profile on open) keeps \
-        logins. Files are read and written only in \(files.path); screenshots also come back as images.
+        logins. Files are read and written only in \(files.path), except that downloads a page starts go to \
+        \(downloads.path); screenshots also come back as images.
         """
     }
 
@@ -108,7 +115,7 @@ public struct MCPServer: Sendable {
         args are the positional arguments (a target, text, a URL); options are the --options without dashes, \
         a boolean for a flag ({"submit": true}) or a string for a value ({"timeout": "10000"}). \
         Not available here: \(Self.refused.keys.sorted().joined(separator: ", ")), --secret-cmd and --secret-file. \
-        File paths are relative to \(files.path) and can't leave it.
+        File paths are relative to \(files.path) and can't leave it; downloads a page starts go to \(downloads.path).
 
         \(usage)
         """
@@ -202,7 +209,7 @@ public struct MCPServer: Sendable {
         let named = options["filename"] != nil
             || (command == "screenshot" ? options["path"] != nil || args.first.map(Self.isImage) == true : !args.isEmpty)
         if let name = defaults[command], !named { options["filename"] = files.appendingPathComponent(name).path }
-        if options["download-dir"] == nil { options["download-dir"] = files.path }
+        if options["download-dir"] == nil { options["download-dir"] = downloads.path }
 
         // An empty value goes as its own argument: the CLI reads `--body=` as `--body` with the value to follow.
         return ["-w", workspace, command] + options.keys.sorted().flatMap { name -> [String] in

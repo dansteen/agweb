@@ -26,6 +26,8 @@ struct SavedWorkspaces: Codable {
     var displayed: String?
     var displayedIndex: Int?
     var dashboard: Bool?
+    /// The workspace the dashboard shows.
+    var dashboardWorkspace: String?
 }
 
 extension Browser {
@@ -54,7 +56,7 @@ extension Browser {
                       adBlockOff: workspace.adBlockOff ? true : nil)
             },
             displayed: displayed?.workspace.name, displayedIndex: displayed.flatMap { tab in tab.workspace.tabs.firstIndex { $0 === tab } },
-            dashboard: model.dashboardOpen ? true : nil)
+            dashboard: model.dashboardOpen ? true : nil, dashboardWorkspace: model.dashboardWorkspace)
         guard let data = try? JSONEncoder().encode(state) else { return }
         let file = Agweb.workspacesFile
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -82,6 +84,7 @@ extension Browser {
            let tabs = model.workspaces.first(where: { $0.name == name })?.tabs, tabs.indices.contains(index) {
             model.display(tabs[index].id)
         }
+        if let name = state.dashboardWorkspace { model.dashboardWorkspace = name }
         if state.dashboard == true { model.dashboardOpen = true }
         AdBlock.shared.apply()
     }

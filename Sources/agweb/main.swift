@@ -79,7 +79,7 @@ Targets: a snapshot ref (e12), role=button[name="Save"], text=Save (substring) o
   list | tree                   every agent's workspaces, not just yours, as a tree: profile, workspaces, tabs
   close-all                     DANGEROUS: closes every agent's workspaces and their tabs, not just yours; only when
                                 the person asks for all of them. To clean up your own: agweb -w NAME close
-  dashboard [--hide]            show (or hide) every tab at once in the window, as the person's ⌘D does;
+  dashboard [--hide]            show (or hide) this workspace's tabs at once in the window, as the person's ⌘D does;
                                 --filename=grid.png also saves a picture of it
   profile-list                  named profiles and the workspaces using them
   profile-delete <name>         delete a named profile and everything it stored
@@ -99,7 +99,7 @@ Targets: a snapshot ref (e12), role=button[name="Save"], text=Save (substring) o
 --timeout=MS                    actions wait this long for their target to show (default 5000) and for anything covering it
                                 to go (default 1000); 0: don't wait; wait: 30000
 --filename=PATH                 snapshot, text, eval, request and response-body: write the answer to a file instead
---download-dir=DIR              where downloads nobody named go (default $AGWEB_DOWNLOAD_DIR, else .agweb/)
+--download-dir=DIR              where downloads nobody named go (default $AGWEB_DOWNLOAD_DIR, else ~/Downloads)
 --raw                           print only the answer (eval's value, a snapshot), strings unquoted; events and notes go to stderr
 --json                          print the reply as one JSON object
 -w NAME, --workspace=NAME       default $AGWEB_WORKSPACE, else "default"
@@ -214,8 +214,8 @@ func finish(_ output: String, ok: Bool) -> Never {
     exit(ok ? 0 : 1)
 }
 
-// Downloads nobody named land next to the agent's work, like screenshots, not in ~/Downloads.
-options["download-dir"] = absolute(options["download-dir"] ?? env["AGWEB_DOWNLOAD_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? ".agweb")
+// Downloads nobody named land in ~/Downloads, as in any browser, where the person looks for them.
+options["download-dir"] = absolute(options["download-dir"] ?? env["AGWEB_DOWNLOAD_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "~/Downloads")
 
 /// A secret for `fill`, read here so the app never needs the caller's environment (pass's gpg agent, op and bw sessions).
 /// Only its first line is used, as `pass show` prints it; failures never echo what the command printed.

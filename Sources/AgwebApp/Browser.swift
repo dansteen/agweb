@@ -29,6 +29,8 @@ final class Browser {
             self.scheduleSave()
         }
         model.onDashboard = { [weak self] open in self?.dashboardChanged(open) }
+        model.onTileHover = { [weak self] id in self?.tileHovered(id) }
+        model.onTileFrame = { [weak self] id, frame in self?.tileMoved(id, frame) }
         model.onCloseTab = { [weak self] tab in self?.closeTab(tab) }
         model.onCloseWorkspace = { [weak self] workspace in self?.closeWorkspace(workspace) }
         model.onNewTab = { [weak self] workspace in self?.newTabFromUser(in: workspace) }
@@ -261,17 +263,22 @@ final class Browser {
 
         switch request.command {
         case "dashboard":
+            // On the caller's workspace when it has one; the dashboard shows one workspace's tabs.
+            if options["hide"] == nil, let workspace = model.workspaces.first(where: { $0.name == request.workspace }) {
+                model.dashboardWorkspace = workspace.name
+            }
             model.dashboardOpen = options["hide"] == nil
             guard model.dashboardOpen else { return "dashboard hidden" }
             mainWindow.showQuietly()
-            guard let path = options["filename"] else { return "dashboard shown" }
+            let shown = model.dashboardShown.map { "dashboard shown: \($0.name)'s \($0.tabs.count) tab\($0.tabs.count == 1 ? "" : "s")" } ?? "dashboard shown"
+            guard let path = options["filename"] else { return shown }
             // Long enough for the first round of thumbnails.
             try await Task.sleep(for: .seconds(2))
             guard let png = mainWindow.dashboardPNG() else { throw Failure("could not draw the dashboard") }
             let url = URL(fileURLWithPath: path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try png.write(to: url)
-            return "dashboard shown\n### Screenshot\n\(path)"
+            return shown + "\n### Screenshot\n\(path)"
         case "list":
             if options["json"] != nil {
                 let list = model.workspaces.map { workspace -> [String: Any] in
@@ -798,12 +805,14 @@ final class Browser {
         let height = try await tab.call("return String(Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0))", world: .page)
         let full = CGSize(width: viewport.width, height: min(Double(height) ?? viewport.height, 16_384))
         let previous = tab.viewportSize
-        defer { mainWindow.setSize(tab.webView, previous) }
-        mainWindow.setSize(tab.webView, CGSize(width: full.width * scale, height: full.height * scale))
-        _ = try await tab.call("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return 'ok'")
-        let config = WKSnapshotConfiguration()
-        config.rect = CGRect(x: 0, y: 0, width: full.width * scale, height: full.height * scale)
-        return try await tab.snapshot(config)
+        return try await mainWindow.fullSize(tab.id, tab.webView) {
+            defer { mainWindow.setSize(tab.webView, previous) }
+            mainWindow.setSize(tab.webView, CGSize(width: full.width * scale, height: full.height * scale))
+            _ = try await tab.call("await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); return 'ok'")
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: 0, y: 0, width: full.width * scale, height: full.height * scale)
+            return try await tab.snapshot(config)
+        }
     }
 
     /// `wait 1500` sleeps; otherwise polls until the target shows (or with --gone, leaves), the text or URL appears,
@@ -1046,6 +1055,10 @@ final class Browser {
 
     /// Sizes the tab's web view so the page sees `size` CSS pixels, correcting once for whatever WebKit insets.
     private func resize(_ tab: Tab, to size: CGSize) async throws {
+        try await mainWindow.fullSize(tab.id, tab.webView) { try await resizeFullSize(tab, to: size) }
+    }
+
+    private func resizeFullSize(_ tab: Tab, to size: CGSize) async throws {
         let scale = tab.webView.pageZoom * tab.webView.magnification
         var points = CGSize(width: size.width * scale, height: size.height * scale)
         tab.viewportSize = points

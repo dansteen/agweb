@@ -121,7 +121,7 @@ agweb -w t upload e7 ./report.pdf # the <input type=file> or the button that ope
 agweb -w t download e8 --filename=out.csv # clicks and waits for the file (up to 2 min); replaces out.csv
 ```
 
-Downloads a plain click starts go to `.agweb/` in your folder, or `--download-dir=DIR`.
+Downloads a plain click starts go to `~/Downloads`, or `--download-dir=DIR`.
 
 **Debugging a broken page.**
 
@@ -156,7 +156,7 @@ agweb -w demo video-stop
 
 ```sh
 agweb list # who is here
-agweb dashboard --filename=grid.png # every tab at once, to check on parallel work; dashboard --hide
+agweb -w t dashboard --filename=grid.png # your workspace's tabs at once, to check on parallel work; dashboard --hide
 agweb -w t show # put your tab in view for the person, without activating the window
 agweb -w t scroll-into-view e40 # glide an element on screen for a screenshot or the person; actions scroll there by themselves
 ```

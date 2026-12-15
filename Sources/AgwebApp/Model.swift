@@ -13,7 +13,14 @@ final class BrowserModel {
     }
     /// agweb's processes and their usage, sampled while the dashboard is open with Settings ▸ CPU and memory on.
     var processes: [pid_t: (name: String, usage: Usage)] = [:]
+    /// The pointer is over the dashboard, so its tiles keep their order.
+    var pointerOverDashboard = false
+    /// The tile under the pointer, live while it is there.
+    @ObservationIgnored var hoveredTileID: Int?
     @ObservationIgnored var onDashboard: ((Bool) -> Void)?
+    @ObservationIgnored var onTileHover: ((Int?) -> Void)?
+    /// A tile's page area moved, in the dashboard's coordinates; nil when it left the screen.
+    @ObservationIgnored var onTileFrame: ((Int, CGRect?) -> Void)?
     @ObservationIgnored var onDisplay: ((Int) -> Void)?
     @ObservationIgnored var onCloseTab: ((Tab) -> Void)?
     @ObservationIgnored var onCloseWorkspace: ((Workspace) -> Void)?
@@ -21,13 +28,29 @@ final class BrowserModel {
     /// File ▸ New Workspace: a name and a named profile (nil: fresh); returns why it failed.
     @ObservationIgnored var onNewWorkspace: ((String, String?) -> String?)?
 
+    /// The workspace the dashboard shows the tabs of: chosen at its top or in the sidebar, and following the tab the
+    /// window shows, so ⌘D opens on the agent being watched.
+    var dashboardWorkspace: String?
+
     func display(_ id: Int) {
         displayedTabID = id
+        if let tab = displayedTab { dashboardWorkspace = tab.workspace.name }
         onDisplay?(id)
     }
 
     var displayedTab: Tab? {
         workspaces.lazy.flatMap(\.tabs).first { $0.id == self.displayedTabID }
+    }
+
+    /// The dashboard's workspace, or when that one closed, the displayed tab's, else the first.
+    var dashboardShown: Workspace? {
+        workspaces.first { $0.name == dashboardWorkspace } ?? displayedTab?.workspace ?? workspaces.first
+    }
+
+    /// Opens the dashboard on `workspace`'s tabs.
+    func showDashboard(of workspace: Workspace) {
+        dashboardWorkspace = workspace.name
+        dashboardOpen = true
     }
 }
 
@@ -587,6 +610,8 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
 
     /// The tab stays visible until then after its agent's last command; see Visibility.swift.
     @ObservationIgnored var awakeUntil = Date.distantPast
+    /// Its dashboard tile stays live this long after the pointer leaves it.
+    @ObservationIgnored var liveUntil = Date.distantPast
 
     /// What the tab costs: "visible", "hidden" (throttled), "suspended" (process frozen by WebKit) or "not loaded".
     /// The page's web content process; 0 before it has one. Popups opened by script can share their opener's.

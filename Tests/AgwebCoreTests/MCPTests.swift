@@ -15,7 +15,7 @@ private func server(ok: Bool = true, reply: String = "### Page\n- URL: https://e
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agweb-mcp-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let calls = Calls()
-    let server = MCPServer(files: folder, version: "9.9.9", usage: "usage text") { argv in
+    let server = MCPServer(files: folder, downloads: URL(fileURLWithPath: "/dl"), version: "9.9.9", usage: "usage text") { argv in
         calls.append(argv)
         return (ok, reply)
     }
@@ -76,7 +76,7 @@ private func text(_ result: [String: Any]) -> String {
     let result = try call(server, ["workspace": "t1", "command": "fill", "args": ["e3", "--not-an-option"], "options": ["submit": true, "timeout": 10000, "instant": false]])
     #expect(result["isError"] as? Bool == false)
     #expect(text(result).contains("example.com"))
-    #expect(calls.withLock { $0 } == [["-w", "t1", "fill", "--download-dir=\(folder.path)", "--submit", "--timeout=10000", "--", "e3", "--not-an-option"]])
+    #expect(calls.withLock { $0 } == [["-w", "t1", "fill", "--download-dir=/dl", "--submit", "--timeout=10000", "--", "e3", "--not-an-option"]])
 }
 
 @Test func anEmptyValueIsItsOwnArgument() throws {

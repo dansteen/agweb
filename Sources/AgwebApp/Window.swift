@@ -57,6 +57,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         (window as? AgentWindow)?.onSideButton = { [weak self] forward in forward ? self?.goForward(nil) : self?.goBack(nil) }
         window.delegate = self
         installToolbar()
+        trackPointer()
         // After the toolbar so it can't shift the frame. Not `setFrameAutosaveName`: AppKit drops a frame saved on a
         // secondary display whose visible height has since changed by a point, and recenters on the main one.
         if let saved = Settings.store.string(forKey: Self.frameKey).map(NSRectFromString),
@@ -124,6 +125,114 @@ final class MainWindow: NSObject, NSWindowDelegate {
         container.addSubview(dashboard, positioned: .above, relativeTo: nil)
     }
 
+    // MARK: Live dashboard tiles
+
+    /// Where each on-screen tile's page goes, in the dashboard's coordinates (top-left origin), as DashboardView lays
+    /// them out; a tile scrolled out of the lazy grid has none.
+    var tileFrames: [Int: CGRect] = [:]
+    /// A tiled web view's own frame and resizing, put back when it leaves its tile; its presence means tiled.
+    private var untiled: [ObjectIdentifier: (frame: NSRect, mask: NSView.AutoresizingMask)] = [:]
+    /// Tabs kept out of their tile for now (`fullSize`).
+    private var heldFullSize: Set<ObjectIdentifier> = []
+
+    /// Out of its dashboard tile while `body` sizes or measures the view (resize, a full-page screenshot), then back.
+    func fullSize<T>(_ id: Int, _ webView: WKWebView, _ body: () async throws -> T) async rethrows -> T {
+        let key = ObjectIdentifier(webView)
+        heldFullSize.insert(key)
+        placeTiles([(id, webView)])
+        defer {
+            heldFullSize.remove(key)
+            placeTiles([(id, webView)])
+        }
+        return try await body()
+    }
+
+    /// With the dashboard open, each shown tab whose tile is on screen is drawn in that tile, live: its host takes the
+    /// tile's frame above the dashboard, and WebKit's view scale keeps the page laid out at its usual size, drawn
+    /// small. The tile has the content area's proportions, so the page's viewport doesn't change at all. Every other
+    /// tab, and all of them once the dashboard closes, fills the content area under the dashboard as before.
+    func placeTiles(_ tabs: [(id: Int, webView: WKWebView)]) {
+        let open = dashboard.superview != nil
+        let full = container.bounds
+        for (id, webView) in tabs {
+            guard let host = webView.superview else { continue }
+            let key = ObjectIdentifier(webView)
+            if open, Self.canScale, !host.isHidden, !heldFullSize.contains(key), let tile = tileFrames[id], tile.width > 1, full.width > 1 {
+                let saved = untiled[key] ?? (webView.frame, webView.autoresizingMask)
+                untiled[key] = saved
+                var scale = tile.width / full.width
+                host.autoresizingMask = []
+                host.frame = NSRect(x: tile.minX, y: full.height - tile.maxY, width: tile.width, height: tile.height)
+                webView.autoresizingMask = []
+                if saved.mask == [.width, .height] {
+                    webView.frame = host.bounds
+                } else {
+                    // An agent's own viewport size (resize), pinned to the top left as at full size, less the toolbar
+                    // band a tile doesn't have. The scale comes from the whole-point width, so the page's width is exact.
+                    let width = (saved.frame.width * scale).rounded(.down)
+                    scale = width / saved.frame.width
+                    let height = (max(0, saved.frame.height - topInset) * scale).rounded(.up)
+                    webView.frame = NSRect(x: 0, y: host.bounds.height - height, width: width, height: height)
+                }
+                if abs(Self.viewScale(webView) - scale) > 0.0001 { Self.setViewScale(webView, scale) }
+                if let above = container.subviews.firstIndex(of: dashboard), let at = container.subviews.firstIndex(of: host), at < above {
+                    container.addSubview(host, positioned: .above, relativeTo: dashboard)
+                }
+            } else if let saved = untiled.removeValue(forKey: key) {
+                Self.setViewScale(webView, 1)
+                host.frame = full
+                host.autoresizingMask = [.width, .height]
+                webView.autoresizingMask = saved.mask
+                webView.frame = saved.mask == [.width, .height] ? host.bounds
+                    : NSRect(x: 0, y: host.bounds.height - saved.frame.height, width: saved.frame.width, height: saved.frame.height)
+                if open { container.addSubview(host, positioned: .below, relativeTo: dashboard) }
+            }
+        }
+        if !open, let displayed = model.displayedTab { bringToTop(displayed.webView) }
+    }
+
+    func isTiled(_ webView: WKWebView) -> Bool { untiled[ObjectIdentifier(webView)] != nil }
+
+    // The pointer over the dashboard, from a tracking area on the content area: once it is over a live tile it is
+    // over a web view, where SwiftUI's hover can't see it.
+    private lazy var pointerTracking = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                                      owner: self)
+
+    func trackPointer() { container.addTrackingArea(pointerTracking) }
+
+    @objc(mouseEntered:) func pointerEntered(_ event: NSEvent) { pointerMoved(event) }
+    @objc(mouseMoved:) func pointerMoved(_ event: NSEvent) {
+        guard dashboard.superview != nil else { return }
+        let point = container.convert(event.locationInWindow, from: nil)
+        let flipped = CGPoint(x: point.x, y: container.bounds.height - point.y)
+        if !model.pointerOverDashboard { model.pointerOverDashboard = true }
+        // Only open tabs: a tab closed while the dashboard was shut leaves its last frame behind.
+        let open = Set(model.workspaces.flatMap { $0.tabs.map(\.id) })
+        model.onTileHover?(tileFrames.first { open.contains($0.key) && $0.value.contains(flipped) }?.key)
+    }
+    @objc(mouseExited:) func pointerExited(_ event: NSEvent) {
+        if model.pointerOverDashboard { model.pointerOverDashboard = false }
+        model.onTileHover?(nil)
+    }
+
+    /// Without the SPI tiles stay pictures: a web view sized to its tile would lay the page out for a tiny window.
+    static let canScale = WKWebView.instancesRespond(to: NSSelectorFromString("_setViewScale:"))
+        && WKWebView.instancesRespond(to: NSSelectorFromString("_viewScale"))
+
+    /// WebKit SPI: lays the page out at frame / scale and draws it scaled, mapping events itself. Input.swift scales by it.
+    static func setViewScale(_ webView: WKWebView, _ scale: CGFloat) {
+        typealias Set = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+        let selector = NSSelectorFromString("_setViewScale:")
+        guard webView.responds(to: selector) else { return }
+        unsafeBitCast(webView.method(for: selector), to: Set.self)(webView, selector, scale)
+    }
+
+    static func viewScale(_ webView: WKWebView) -> CGFloat {
+        typealias Get = @convention(c) (AnyObject, Selector) -> CGFloat
+        let selector = NSSelectorFromString("_viewScale")
+        return webView.responds(to: selector) ? unsafeBitCast(webView.method(for: selector), to: Get.self)(webView, selector) : 1
+    }
+
     @objc func toggleDashboard(_ sender: Any?) { model.dashboardOpen.toggle() }
 
     /// The dashboard as PNG, drawn by AppKit, so it needs no screen recording permission.
@@ -141,6 +250,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func isHidden(_ webView: WKWebView) -> Bool { webView.superview?.isHidden ?? false }
 
     func remove(_ webView: WKWebView) {
+        // Keyed by identity, which a later web view may reuse.
+        untiled.removeValue(forKey: ObjectIdentifier(webView))
+        heldFullSize.remove(ObjectIdentifier(webView))
         webView.superview?.removeFromSuperview()
         webView.removeFromSuperview()
     }
@@ -150,7 +262,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let responder = window.firstResponder
         // The dashboard stays above every tab.
         if dashboard.superview != nil {
-            container.addSubview(host, positioned: .below, relativeTo: dashboard)
+            container.addSubview(host, positioned: isTiled(webView) ? .above : .below, relativeTo: dashboard)
         } else if container.subviews.last !== host {
             container.addSubview(host, positioned: .above, relativeTo: nil)
         }
@@ -313,8 +425,9 @@ private struct WorkspaceHeader: View {
     let model: BrowserModel
 
     var body: some View {
+        let shown = model.dashboardOpen && model.dashboardShown === workspace
         HStack(spacing: 6) {
-            Text(workspace.name)
+            Text(workspace.name).fontWeight(shown ? .semibold : nil).foregroundStyle(shown ? Color.accentColor : .secondary)
             if let profile = workspace.profile {
                 Label(profile, systemImage: "person.crop.circle").labelStyle(.titleAndIcon).foregroundStyle(.tertiary)
                     .help("Profile \(profile): logins shared by every workspace using it")
@@ -322,7 +435,12 @@ private struct WorkspaceHeader: View {
             Spacer()
             if workspace.busy { ProgressView().controlSize(.mini) }
         }
+        // The workspace's name opens the dashboard on its tabs.
+        .contentShape(Rectangle())
+        .onTapGesture { model.showDashboard(of: workspace) }
+        .help("Show \(workspace.name)'s tabs in the dashboard")
         .contextMenu {
+            Button("Show in Dashboard") { model.showDashboard(of: workspace) }
             Button("New Tab") { model.onNewTab?(workspace) }
             Button("Close Workspace") { model.onCloseWorkspace?(workspace) }
         }

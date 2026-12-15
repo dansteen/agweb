@@ -3,12 +3,15 @@ import AppKit
 import SwiftUI
 import WebKit
 
-// Every tab at once, in the window's content area: thumbnails, not live views. Live ones would all have to be
-// visible (see Visibility.swift) and shrinking them would relayout the pages. A thumbnail is a small snapshot,
-// which works on hidden tabs, refreshed about once a second for tabs an agent is working on.
+// One workspace's tabs at once, in the window's content area, the workspace picked at its top or in the sidebar. A
+// tile whose tab is shown (an agent working on it, or the pointer
+// over it; see Visibility.swift) is the live page, drawn small by WebKit's view scale at its usual layout
+// (MainWindow.placeTiles); every other tile is a thumbnail, so idle tabs can still be suspended. A thumbnail is a
+// small snapshot, which works on hidden tabs, refreshed about once a second for shown tabs.
 extension Browser {
     func dashboardChanged(_ open: Bool) {
         dashboardTask?.cancel()
+        if !open { model.hoveredTileID = nil }
         mainWindow.showDashboard(open)
         updateVisibility()
         scheduleSave()
@@ -28,14 +31,45 @@ extension Browser {
         }
     }
 
+    static let tileLinger: TimeInterval = 10
+
+    /// The pointer moved onto another tile (or off them all): that one goes live; the one it left stays live a while,
+    /// so passing over tiles doesn't flicker them between page and picture.
+    func tileHovered(_ id: Int?) {
+        guard model.dashboardOpen, id != model.hoveredTileID else { return }
+        if let left = model.hoveredTileID, let tab = model.workspaces.lazy.flatMap(\.tabs).first(where: { $0.id == left }) {
+            tab.liveUntil = Date().addingTimeInterval(Self.tileLinger)
+            Task {
+                try? await Task.sleep(for: .seconds(Self.tileLinger + 0.1))
+                self.updateVisibility()
+            }
+        }
+        model.hoveredTileID = id
+        updateVisibility()
+    }
+
+    func tileMoved(_ id: Int, _ frame: CGRect?) {
+        // Closing the dashboard makes every tile disappear; its frames are still right when it opens again.
+        if frame == nil, !model.dashboardOpen { return }
+        mainWindow.tileFrames[id] = frame
+        if let tab = model.workspaces.lazy.flatMap(\.tabs).first(where: { $0.id == id }) { mainWindow.placeTiles([(id, tab.webView)]) }
+    }
+
     private func refreshThumbnails() async {
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 480
-        for tab in model.workspaces.flatMap(\.tabs) where tab.pendingURL == nil && tab.webView.url != nil {
+        // Only the tiles on show: the other workspaces' pictures are taken when the dashboard turns to them.
+        for tab in model.dashboardShown?.tabs ?? [] where tab.pendingURL == nil && tab.webView.url != nil {
             // Idle tabs keep their picture: a snapshot of a suspended tab would wake its process. The displayed tab is
             // hidden under the dashboard too; refreshing it every second kept the GPU process at 20% on YouTube.
-            let active = tab.workspace.busy || tab.awakeUntil > Date()
+            // A live tile's picture is kept fresh too, for when it goes back to being a picture.
+            let active = tab.workspace.busy || tab.awakeUntil > Date() || !mainWindow.isHidden(tab.webView)
             guard active || tab.thumbnail == nil else { continue }
+            // A tiled view's bounds are the tile; the page under them is that over the view scale. Without the rect the
+            // picture was the page's top left corner only.
+            let viewScale = MainWindow.viewScale(tab.webView)
+            config.rect = viewScale == 1 ? .null
+                : CGRect(origin: .zero, size: CGSize(width: tab.webView.bounds.width / viewScale, height: tab.webView.bounds.height / viewScale))
             if let image = try? await tab.snapshot(config, timeout: 3) { tab.thumbnail = image }
         }
     }
@@ -58,57 +92,109 @@ struct DashboardView: View {
     @AppStorage(Settings.textSize, store: Settings.store) private var textSize = TextSize.medium
 
     var body: some View {
-        // Newest first, by when the tab was made (ids only grow); what agents do in a tab never moves it.
-        let newest = model.workspaces.flatMap(\.tabs).sorted { $0.id > $1.id }
-        let place = Dictionary(uniqueKeysWithValues: (frozen ?? newest.map(\.id)).enumerated().map { ($1, $0) })
+        // One workspace's tabs, in its own (the sidebar's) order; what agents do in a tab never moves it.
+        let shown = model.dashboardShown
+        let ordered = shown?.tabs ?? []
+        let place = Dictionary(uniqueKeysWithValues: (frozen ?? ordered.map(\.id)).enumerated().map { ($1, $0) })
         // New tabs go last while frozen.
-        let tabs = newest.sorted { (place[$0.id] ?? .max) < (place[$1.id] ?? .max) }
+        let tabs = ordered.sorted { (place[$0.id] ?? .max) < (place[$1.id] ?? .max) }
         let usage = showUsage ? model.processes : [:]
-        let sharing = Dictionary(grouping: tabs.map(\.processID), by: { $0 }).mapValues(\.count)
+        let sharing = Dictionary(grouping: model.workspaces.flatMap(\.tabs).map(\.processID), by: { $0 }).mapValues(\.count)
+        let bar = 30 + 14 * textSize.scale
         GeometryReader { proxy in
-            ScrollView {
-                if tabs.isEmpty {
-                    Text("No tabs yet").foregroundStyle(.secondary).padding(40)
-                }
-                LazyVGrid(columns: grid(for: tabs.count, in: proxy.size), spacing: 18) {
+            VStack(spacing: 0) {
+                WorkspaceBar(model: model, shown: shown, scale: textSize.scale).frame(height: bar)
+                Divider()
+                ScrollView {
+                    if tabs.isEmpty {
+                        Text(shown == nil ? "No workspaces yet" : "No tabs in \(shown!.name)").foregroundStyle(.secondary).padding(40)
+                    }
+                    // Tiles keep the whole content area's shape (a live tile is the page at its usual size), laid out in
+                    // what the bar leaves.
+                    LazyVGrid(columns: grid(for: tabs.count, in: CGSize(width: proxy.size.width, height: proxy.size.height - bar - 1),
+                                            aspect: aspect(proxy.size)), spacing: 18) {
                     ForEach(tabs) { tab in
                         let pid = tab.processID
                         TabTile(tab: tab, displayed: model.displayedTabID == tab.id, usage: usage[pid]?.usage, shared: (sharing[pid] ?? 0) > 1,
-                                scale: textSize.scale) {
-                            model.onCloseTab?(tab)
+                                scale: textSize.scale, aspect: aspect(proxy.size),
+                                expand: {
+                                    model.dashboardOpen = false
+                                    model.display(tab.id)
+                                },
+                                close: { model.onCloseTab?(tab) },
+                                moved: { model.onTileFrame?(tab.id, $0) })
                         }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                model.dashboardOpen = false
-                                model.display(tab.id)
-                            }
                     }
+                    .padding(16)
+                    .frame(maxWidth: .infinity)
+                    .animation(.default, value: tabs.map(\.id))
                 }
-                .padding(16)
-                .frame(maxWidth: .infinity)
-                .animation(.default, value: tabs.map(\.id))
+                // Another workspace's tiles are new views, not these moved.
+                .id(shown?.name)
             }
         }
-        .onHover { inside in frozen = inside ? tabs.map(\.id) : nil }
+        // From AppKit: over a live tile the pointer is over a web view, where SwiftUI's hover can't see it.
+        .onChange(of: model.pointerOverDashboard) { _, inside in frozen = inside ? tabs.map(\.id) : nil }
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    /// The content area's proportions below the toolbar, so a live tile shows the page's whole viewport unchanged.
+    private func aspect(_ size: CGSize) -> CGFloat { size.width > 1 && size.height > 1 ? size.width / size.height : 16 / 10 }
+
     /// Automatic columns grow the tiles to fill the window: each tile as wide as the width and the height allow, at the
     /// column count that makes it biggest. Too many tabs for that at the 260 pt minimum scroll instead.
-    private func grid(for count: Int, in size: CGSize) -> [GridItem] {
+    private func grid(for count: Int, in size: CGSize, aspect: CGFloat) -> [GridItem] {
         if columns > 0 { return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns) }
         let width = size.width - 32, height = size.height - 32
-        let caption = 64 * textSize.scale, minimum: CGFloat = 260
+        let caption = 22 + 48 * textSize.scale, minimum: CGFloat = 260
         let widest = max(1, min(count, Int((width + 16) / (minimum + 16))))
         // Not the fewest columns that fit: in a tall window one squeezed column of four can fit, yet two of two are larger.
         let best = (1...widest).map { cols -> (cols: Int, tile: CGFloat) in
             let rows = (count + cols - 1) / cols
             let byWidth = (width - 16 * CGFloat(cols - 1)) / CGFloat(cols)
-            let byHeight = ((height - 18 * CGFloat(rows - 1)) / CGFloat(rows) - caption) * 16 / 10
+            let byHeight = ((height - 18 * CGFloat(rows - 1)) / CGFloat(rows) - caption) * aspect
             return (cols, min(byWidth, byHeight))
         }.max { $0.tile < $1.tile }!
         if best.tile >= minimum { return Array(repeating: GridItem(.fixed(best.tile), spacing: 16, alignment: .top), count: best.cols) }
         return Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: widest)
+    }
+}
+
+/// The dashboard's top: one button per workspace, the shown one marked; picking one shows its tabs. A workspace
+/// whose agent is working shows a spinner, one waiting on the person (`ask`) a raised hand.
+private struct WorkspaceBar: View {
+    let model: BrowserModel
+    let shown: Workspace?
+    let scale: CGFloat
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.workspaces) { workspace in
+                    let selected = workspace === shown
+                    Button { model.dashboardWorkspace = workspace.name } label: {
+                        HStack(spacing: 5) {
+                            Text(workspace.name).lineLimit(1)
+                            Text("\(workspace.tabs.count)").monospacedDigit().foregroundStyle(selected ? .white.opacity(0.8) : .secondary)
+                            if workspace.tabs.contains(where: { $0.asking != nil }) {
+                                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                            } else if workspace.busy {
+                                ProgressView().controlSize(.mini)
+                            }
+                        }
+                        .font(.system(size: 12 * scale, weight: selected ? .semibold : .regular))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .foregroundStyle(selected ? .white : .primary)
+                        .background(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(workspace.profile.map { "\(workspace.name), profile \($0)" } ?? workspace.name)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+        }
     }
 }
 
@@ -155,14 +241,21 @@ private struct TabTile: View {
     let shared: Bool
     /// The Settings text size; macOS text styles have fixed sizes, so these are the styles' sizes scaled.
     let scale: CGFloat
+    /// The tile's width over height; a live tile draws the page at exactly this shape.
+    let aspect: CGFloat
+    let expand: () -> Void
     let close: () -> Void
+    /// Where the page area is, for a live tile's web view to sit over it.
+    let moved: (CGRect?) -> Void
 
     var body: some View {
         let workspace = tab.workspace
         let driven = workspace.currentID == tab.id
         VStack(alignment: .leading, spacing: 6) {
+            // The picture shows while the tile isn't live; a live tile's page covers it, so nothing here may need a
+            // click: the buttons are in the caption.
             Color(nsColor: .textBackgroundColor)
-                .aspectRatio(16 / 10, contentMode: .fit)
+                .aspectRatio(aspect, contentMode: .fit)
                 .overlay(alignment: .top) {
                     if let image = tab.thumbnail {
                         Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
@@ -187,20 +280,29 @@ private struct TabTile: View {
                             .background(.regularMaterial, in: Capsule()).padding(6)
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    Button(action: close) {
-                        Image(systemName: "xmark").font(.system(size: 10 * scale, weight: .semibold)).frame(width: 22, height: 22)
-                            .background(.regularMaterial, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Close tab")
-                    .padding(6)
-                }
+                // On appearing too: onGeometryChange reports only a change, so a tile back at its old place said nothing.
+                .background(GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { moved(geometry.frame(in: .global)) }
+                        .onChange(of: geometry.frame(in: .global)) { _, frame in moved(frame) }
+                })
+                .onDisappear { moved(nil) }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: expand)
             HStack(spacing: 6) {
                 Circle().fill(driven ? Color.green : Color.clear).frame(width: 6, height: 6)
                 Text(tab.title.isEmpty ? (tab.url.isEmpty ? "New tab" : tab.url) : tab.title).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                Button(action: expand) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 22, height: 22) }
+                    .help("Open full size")
+                Button(action: close) { Image(systemName: "xmark").frame(width: 22, height: 22) }
+                    .help("Close tab")
             }
+            .buttonStyle(.plain)
             .font(.system(size: 13 * scale))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: expand)
+            .help("Click to open full size")
             HStack(spacing: 6) {
                 Label(workspace.name, systemImage: "square.stack").lineLimit(1)
                 if let profile = workspace.profile { Label(profile, systemImage: "person.crop.circle").lineLimit(1) }

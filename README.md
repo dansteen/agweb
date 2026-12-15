@@ -2,7 +2,7 @@
 
 A browser for coding agents on macOS, built on WebKit (Safari's engine). I run several coding agents at once, and Playwright's Chrome windows kept stealing my keyboard, while headless browsers got blocked by some sites and left me guessing what went wrong. agweb is one window that never takes focus: agents drive it from the shell with `agweb`, a playwright-cli-style command, and you watch them all live.
 
-![The dashboard: every agent's tabs at once](docs/images/dashboard.png)
+![The dashboard: an agent's tabs at once](docs/images/dashboard.png)
 
 Idle tabs are suspended: on my Mac five open pages sit at 0% CPU, where Chrome's GPU process kept five to seven cores busy.
 
@@ -13,7 +13,7 @@ Idle tabs are suspended: on my Mac five open pages sit at 0% CPU, where Chrome's
 | Playwright Chrome | 1.6 GB |
 
 - **Never steals focus.** No window comes to the front, nothing pops up. Dialogs, changing tabs, file pickers and downloads are answered in code.
-- **You can always see it.** The dashboard (⌘D) shows every tab of every agent at once, live, with each agent's last command. And it is always a real window: some sites block headless browsers, and headless leaves you guessing what went wrong.
+- **You can always see it.** The dashboard (⌘D) shows an agent's tabs at once, live, with its last command; pick the agent at its top or by its name in the sidebar. And it is always a real window: some sites block headless browsers, and headless leaves you guessing what went wrong.
 - **Many agents at once.** Each agent works in its own workspace with its own tabs, grouped by agent in the sidebar.
 - **Log in once.** A named profile (`-p work`) keeps its logins and is shared by every agent using it, at the same time.
 - **Light.** Idle tabs are throttled and then suspended, so open pages cost almost nothing once nobody uses them.
@@ -73,7 +73,7 @@ Clients that can't run shell commands get agweb as an MCP server: `agweb mcp` se
 { "mcpServers": { "agweb": { "command": "/usr/local/bin/agweb", "args": ["mcp"] } } }
 ```
 
-A chat gets a browser and nothing more: `quit`, `close-all`, `update`, the installs, `profile-delete` and `--secret-cmd`/`--secret-file` are refused, and every file it reads or writes (uploads, screenshots, downloads, local pages) stays in one folder, `~/Library/Application Support/agweb/files` unless `AGWEB_MCP_FILES` names another (set it under `"env"` in the config). Coding agents with a shell should keep using the CLI and the skill.
+A chat gets a browser and nothing more: `quit`, `close-all`, `update`, the installs, `profile-delete` and `--secret-cmd`/`--secret-file` are refused, and every file a call names (uploads, screenshots, PDFs, local pages) stays in one folder, `~/Library/Application Support/agweb/files` unless `AGWEB_MCP_FILES` names another (set it under `"env"` in the config). Downloads a page starts go to `~/Downloads`, as from the CLI. Coding agents with a shell should keep using the CLI and the skill.
 
 ## Compared with playwright-cli
 
