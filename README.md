@@ -39,10 +39,12 @@ To update, use Agweb ▸ Check for Updates… or `agweb update`. agweb never upd
 To build from source instead (Xcode 26 or later):
 
 ```sh
-./scripts/build.sh
-build/Agweb.app/Contents/Helpers/agweb install-cli
+make install # builds build/Agweb.app (scripts/build.sh) and copies it to /Applications
+/Applications/Agweb.app/Contents/Helpers/agweb install-cli
 agweb install-skill
 ```
+
+`make` alone builds without installing, `make test` runs the unit tests and `make selftest` drives every command in a throwaway instance.
 
 ## Use
 
