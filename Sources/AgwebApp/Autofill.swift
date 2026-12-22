@@ -9,9 +9,10 @@ import WebKit
 // vault, so an agent that needs a login runs `ask` (the raised hand) and the person fills from here.
 //
 // The logins come from Bitwarden's CLI, `bw list items --url`, which matches the page as Bitwarden's own autofill
-// does. The vault is unlocked once per run of the app, by the master password typed into the popover or by a command
-// of the person's that prints a session key (Settings; a Touch ID helper). The session key and the logins of the
-// last few minutes live in memory only.
+// does. The vault is unlocked once per run of the app: by Touch ID through the Bitwarden desktop app where `bw` can
+// ask it (bw 2026.11.2 and later, with the desktop app running and its biometric unlock on), else by the master
+// password typed into the popover; a command of the person's that prints a session key (Settings) replaces both.
+// The session key and the logins of the last few minutes live in memory only.
 
 /// What a click in the menu fills.
 enum AutofillPart { case login, username, password, code }
@@ -22,6 +23,8 @@ final class Vault {
 
     enum Phase: Equatable {
         case idle, loading, unlocking, loaded
+        /// `bw` asked the Bitwarden desktop app, which shows Touch ID.
+        case biometrics
         /// `bw` is not installed, or not where Settings says.
         case notInstalled
         /// `bw login` was never run.
@@ -38,6 +41,18 @@ final class Vault {
     @ObservationIgnored private var lookup = ""
     @ObservationIgnored private var session: String?
     @ObservationIgnored private var cache = VaultCache()
+    /// `bw --version`, asked once: only 2026.11.2 and later unlock through the desktop app. An older one would sit
+    /// waiting for a password on a terminal it doesn't have.
+    @ObservationIgnored private var cliVersion: String?
+    /// The person chose the master password over Touch ID in this popover; a late answer from the desktop app is dropped.
+    @ObservationIgnored private var biometricsDeclined = false
+
+    static let biometricsSince = "2026.11.2"
+
+    /// The desktop app shows the Touch ID prompt, so it has to be running.
+    private static var desktopRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: "com.bitwarden.desktop").isEmpty
+    }
 
     /// The `bw` to run: Settings' path, else the first of the usual places.
     static var cli: URL? {
@@ -60,6 +75,7 @@ final class Vault {
         }
         self.lookup = lookup
         self.origin = origin
+        biometricsDeclined = false
         if !reload, let cached = cache.logins(for: origin) {
             logins = cached
             phase = .loaded
@@ -76,7 +92,14 @@ final class Vault {
             let status = await Self.run(cli, ["status"])
             if Bitwarden.state(fromStatus: Data(status.out.utf8)) == .unauthenticated { phase = .loggedOut; return }
             let helper = Settings.store.string(forKey: Settings.bitwardenUnlock)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !helper.isEmpty else { phase = .locked(nil); return }
+            guard !helper.isEmpty else {
+                guard !biometricsDeclined, await unlockWithBiometrics(cli) else {
+                    // Unless the master password got there first, while Touch ID was still waiting.
+                    if session == nil, phase == .biometrics || phase == .loading { phase = .locked(nil) }
+                    return
+                }
+                return await loadItems(cli, sync: sync)
+            }
             phase = .unlocking
             let result = await Self.run(URL(fileURLWithPath: "/bin/sh"), ["-c", helper], timeout: 120)
             let key = result.out.split(whereSeparator: \.isNewline).last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -85,8 +108,38 @@ final class Vault {
                 return
             }
             session = key
-            phase = .loading
         }
+        await loadItems(cli, sync: sync)
+    }
+
+    /// Touch ID, the way Bitwarden's own clients get it: `bw unlock` with no password asks the running desktop app,
+    /// which prompts and hands back the key. False when that can't be tried or didn't unlock; the password field is next.
+    private func unlockWithBiometrics(_ cli: URL) async -> Bool {
+        guard Self.desktopRunning else { return false }
+        if cliVersion == nil {
+            let result = await Self.run(cli, ["--version"])
+            cliVersion = result.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let version = cliVersion, version == Self.biometricsSince || Version.isNewer(version, than: Self.biometricsSince) else { return false }
+        phase = .biometrics
+        // Not BW_NOINTERACTION: with it bw skips the desktop app. Without a terminal its fallback, the password
+        // prompt, has nobody to ask and ends.
+        let result = await Self.run(cli, ["unlock", "--raw"], interactive: true, timeout: 90)
+        let key = result.out.split(whereSeparator: \.isNewline).last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard session == nil, !biometricsDeclined else { return false }
+        guard result.status == 0, !key.isEmpty, !key.contains(" ") else { return false }
+        session = key
+        return true
+    }
+
+    /// From the popover while Touch ID waits: the master password instead.
+    func usePassword() {
+        biometricsDeclined = true
+        phase = .locked(nil)
+    }
+
+    private func loadItems(_ cli: URL, sync: Bool) async {
+        phase = .loading
         // The popover may have turned to another site while the vault answered.
         let asked = origin, url = lookup
         if sync { _ = await Self.run(cli, ["sync"], session: session) }
@@ -152,7 +205,7 @@ final class Vault {
     /// Runs `bw` (or the unlock helper) off the main thread. It never waits on a terminal: no stdin, and
     /// BW_NOINTERACTION makes `bw` fail where it would prompt.
     nonisolated private static func run(_ executable: URL, _ arguments: [String], session: String? = nil, extra: [String: String] = [:],
-                                        timeout: Double = 45) async -> (status: Int32, out: String, err: String) {
+                                        interactive: Bool = false, timeout: Double = 45) async -> (status: Int32, out: String, err: String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 final class Box: @unchecked Sendable { var data = Data() }
@@ -163,7 +216,7 @@ final class Vault {
                 // The npm build of bw is a node script; an app opened from the Finder has no Homebrew on its PATH.
                 environment["PATH"] = [executable.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin",
                                        environment["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
-                environment["BW_NOINTERACTION"] = "true"
+                environment["BW_NOINTERACTION"] = interactive ? nil : "true"
                 if let session { environment["BW_SESSION"] = session }
                 environment.merge(extra) { $1 }
                 process.environment = environment
@@ -269,7 +322,7 @@ struct AutofillView: View {
                 Spacer()
                 Button { reload() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Sync with Bitwarden and load again")
-                    .disabled(vault.phase == .loading || vault.phase == .unlocking)
+                    .disabled(vault.phase == .loading || vault.phase == .unlocking || vault.phase == .biometrics)
                 Button { vault.lock() } label: { Image(systemName: "lock") }
                     .help("Lock: forget the session and the logins read")
             }
@@ -288,6 +341,11 @@ struct AutofillView: View {
         switch vault.phase {
         case .idle, .loading:
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Bitwarden…").foregroundStyle(.secondary) }
+        case .biometrics:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Waiting for Touch ID in Bitwarden…").foregroundStyle(.secondary) }
+                Button("Use Master Password") { vault.usePassword() }.controlSize(.small)
+            }
         case .unlocking:
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Unlocking…").foregroundStyle(.secondary) }
         case .notInstalled:

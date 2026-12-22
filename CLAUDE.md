@@ -46,4 +46,4 @@ Agent actions never activate the app, raise or focus its window, or pop anything
 - `document.hasFocus()` is false, since the window is never key while agents work. The window reports key to WebKit only while the app is in the background (WebKit drops mouse moves otherwise), so pages also react to the person's pointer over it.
 - A closed or minimized window pauses pages; screenshots refuse and recordings get no frames until `agweb show`.
 - Passkeys need an entitled browser or associated domains; the autofill menu only shows that a login has one.
-- Bitwarden's official CLI has no Touch ID unlock: the popover asks for the master password, or Settings names a command that prints a session key.
+- Touch ID for the autofill menu comes from `bw unlock` asking the Bitwarden desktop app (bw 2026.11.2 or later, the app running with biometric unlock on); otherwise the popover asks for the master password. Bitwarden's desktop IPC is not spoken here: it changed incompatibly in late 2026.
