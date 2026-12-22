@@ -11,6 +11,14 @@ final class Browser {
     /// since a profile's pages are shared.
     private var secrets: Set<String> = []
     private var queues: [String: Task<Response, Never>] = [:]
+
+    /// A value the person filled from their vault: agents' replies hide it like a `--secret-cmd` one.
+    func hideInReplies(_ value: String) { secrets.insert(value) }
+    /// Key presses under way, by workspace in parallel, and the tabs they made first responder (`stroke`).
+    private var strokes: [UUID: WKWebView] = [:]
+    private var pressed: [WKWebView] = []
+    /// Who had the keyboard before the first of them: the person's field or tab.
+    private weak var keyboardOwner: NSResponder?
     private var nextTabID = 1
     var saveTask: Task<Void, Never>?
     var dashboardTask: Task<Void, Never>?
@@ -30,8 +38,14 @@ final class Browser {
         }
         model.onDashboard = { [weak self] open in self?.dashboardChanged(open) }
         model.onTileHover = { [weak self] id in self?.tileHovered(id) }
+        // The tiles change with the workspace: the one left goes back under the dashboard, at full size.
+        model.onDashboardWorkspace = { [weak self] in
+            self?.tileHovered(nil)
+            self?.updateVisibility()
+        }
         model.onTileFrame = { [weak self] id, frame in self?.tileMoved(id, frame) }
         model.onCloseTab = { [weak self] tab in self?.closeTab(tab) }
+        model.onAutofill = { [weak self] login, part, id in await self?.autofill(login, part, tabID: id) ?? .failure(Failure("agweb is quitting")) }
         model.onCloseWorkspace = { [weak self] workspace in self?.closeWorkspace(workspace) }
         model.onNewTab = { [weak self] workspace in self?.newTabFromUser(in: workspace) }
         model.onNewWorkspace = { [weak self] name, profile in
@@ -740,10 +754,30 @@ final class Browser {
     /// page settles: the person may be typing.
     private func stroke(_ tab: Tab, _ combo: String, phases: [NSEvent.EventType] = [.keyDown, .keyUp], hold: Double) async throws {
         let window = mainWindow.window
-        var previous = window.firstResponder
-        if let editor = previous as? NSTextView, editor.isFieldEditor { previous = editor.delegate as? NSResponder }
-        // Another agent's press may have left its hidden tab first responder; the person types in the displayed one.
-        if previous is WKWebView { previous = model.displayedTab?.webView }
+        // Workspaces press keys at the same time and the window has one first responder: whoever had it before the
+        // first of the presses under way gets it back after the last. Each press handing back what it found gave the
+        // keyboard to the displayed tab when the person was in the address field.
+        if strokes.isEmpty {
+            var previous = window.firstResponder
+            if let editor = previous as? NSTextView, editor.isFieldEditor { previous = editor.delegate as? NSResponder }
+            // A hidden tab left first responder (a press that failed half way); the person types in the displayed one.
+            if previous is WKWebView { previous = model.displayedTab?.webView }
+            keyboardOwner = previous
+        }
+        let id = UUID()
+        strokes[id] = tab.webView
+        defer {
+            strokes[id] = nil
+            // Only from a tab a press put there: anywhere else, the person has moved on since.
+            if strokes.isEmpty, let owner = keyboardOwner, let now = window.firstResponder, now !== owner, pressed.contains(where: { $0 === now }) {
+                window.makeFirstResponder(owner)
+            }
+            if strokes.isEmpty {
+                keyboardOwner = nil
+                pressed.removeAll()
+            }
+        }
+        pressed.append(tab.webView)
         if phases.count == 2, hold > 0 {
             try NativeInput.press(tab.webView, combo: combo, phases: [.keyDown], held: &tab.held)
             try? await Task.sleep(for: .seconds(hold))
@@ -752,7 +786,6 @@ final class Browser {
             try NativeInput.press(tab.webView, combo: combo, phases: phases, held: &tab.held)
         }
         try? await Task.sleep(for: .milliseconds(50))
-        if let previous, previous !== tab.webView, window.firstResponder === tab.webView { window.makeFirstResponder(previous) }
     }
 
     /// A right click asks WebKit for a context menu, which would pop up on the person's screen.

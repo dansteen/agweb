@@ -19,6 +19,13 @@ final class MainWindow: NSObject, NSWindowDelegate {
     var findTabID: Int?
     private lazy var dashboard = NSHostingView(rootView: DashboardView(model: model))
     let dashboardButton = NSButton()
+    /// The toolbar's key and the logins it shows (Autofill.swift).
+    let autofillButton = NSButton()
+    lazy var autofillPopover: NSPopover = {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        return popover
+    }()
     private let placeholder = NSTextField(labelWithString: "No tabs yet.\nAgents: agweb -w <task> open <url>    You: ⌘T")
 
     init(model: BrowserModel) {
@@ -102,7 +109,9 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func showAsk(on webView: WKWebView, message: String, done: @escaping () -> Void) {
         guard let host = webView.superview else { return }
         hideAsk(on: webView)
-        let bar = NSHostingView(rootView: AskBar(message: message, done: done))
+        // The key only where there is a vault to open.
+        let autofill: (() -> Void)? = Vault.cli == nil ? nil : { [weak self] in self?.showAutofill(nil) }
+        let bar = NSHostingView(rootView: AskBar(message: message, autofill: autofill, done: done))
         bar.identifier = Self.askBar
         let width = min(bar.fittingSize.width, host.bounds.width - 32)
         bar.frame = NSRect(x: (host.bounds.width - width) / 2, y: 16, width: width, height: bar.fittingSize.height)
@@ -154,10 +163,13 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func placeTiles(_ tabs: [(id: Int, webView: WKWebView)]) {
         let open = dashboard.superview != nil
         let full = container.bounds
+        // Only the workspace on show has tiles. Another workspace's agent keeps working at full size under the
+        // dashboard, even where a frame of its tile is left from when the dashboard last showed it.
+        let shown = Set(model.dashboardShown?.tabs.map(\.id) ?? [])
         for (id, webView) in tabs {
             guard let host = webView.superview else { continue }
             let key = ObjectIdentifier(webView)
-            if open, Self.canScale, !host.isHidden, !heldFullSize.contains(key), let tile = tileFrames[id], tile.width > 1, full.width > 1 {
+            if open, Self.canScale, shown.contains(id), !host.isHidden, !heldFullSize.contains(key), let tile = tileFrames[id], tile.width > 1, full.width > 1 {
                 let saved = untiled[key] ?? (webView.frame, webView.autoresizingMask)
                 untiled[key] = saved
                 var scale = tile.width / full.width
@@ -206,8 +218,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let point = container.convert(event.locationInWindow, from: nil)
         let flipped = CGPoint(x: point.x, y: container.bounds.height - point.y)
         if !model.pointerOverDashboard { model.pointerOverDashboard = true }
-        // Only open tabs: a tab closed while the dashboard was shut leaves its last frame behind.
-        let open = Set(model.workspaces.flatMap { $0.tabs.map(\.id) })
+        // Only the tiles on show: a tab closed, or a workspace changed, while the dashboard was shut leaves frames behind.
+        let open = Set(model.dashboardShown?.tabs.map(\.id) ?? [])
         model.onTileHover?(tileFrames.first { open.contains($0.key) && $0.value.contains(flipped) }?.key)
     }
     @objc(mouseExited:) func pointerExited(_ event: NSEvent) {
@@ -477,12 +489,17 @@ private struct TabRow: View {
 
 private struct AskBar: View {
     let message: String
+    /// Opens the person's logins for this page; nil without a password manager.
+    let autofill: (() -> Void)?
     let done: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
             Text(message).lineLimit(3).frame(maxWidth: 480, alignment: .leading)
+            if let autofill {
+                Button(action: autofill) { Image(systemName: "key.fill") }.help("Fill a login from Bitwarden (⌘\\)")
+            }
             // No Return shortcut: it would take Enter from the login form under the bar.
             Button("Done", action: done)
         }

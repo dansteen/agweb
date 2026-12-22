@@ -712,21 +712,35 @@ check '\["hidden","visible"\]' -w vis eval 'vis'
 check '^30$' -w vis --raw eval "() => new Promise(r => { let n = 0; const f = () => ++n < 30 ? requestAnimationFrame(f) : r(n); requestAnimationFrame(f) })"
 check "workspace vis closed" -w vis close
 
-echo "== the dashboard shows every tab"
-check "dashboard shown" dashboard --filename="$dir/dash.png"
+echo "== the dashboard shows one workspace's tabs"
+check "dashboard shown: alpha's" -w alpha dashboard --filename="$dir/dash.png"
 [ "$(sips -g pixelWidth "$dir/dash.png" 2>/dev/null | awk '/pixelWidth/ {print $2}')" -gt 400 ] || fail "dashboard --filename wrote no picture"
 check '"dashboard":true' list --json
 check '"state":"hidden"' list --json
-check "dashboard hidden" dashboard --hide
-check '"dashboard":false' list --json
+check "dashboard shown: beta's" -w beta dashboard
+# A caller without a workspace leaves the dashboard on the one it shows.
+check "dashboard shown: beta's" dashboard
 
-echo "== workspaces run in parallel"
+echo "== workspaces run in parallel, whichever one the dashboard shows"
 start=$(now)
 "$agweb" -w alpha eval '() => new Promise(r => setTimeout(r, 2000))' >/dev/null & a=$!
 "$agweb" -w beta eval '() => new Promise(r => setTimeout(r, 2000))' >/dev/null & b=$!
 wait $a || fail "parallel eval in alpha failed"
 wait $b || fail "parallel eval in beta failed"
 /usr/bin/python3 -c "import sys; sys.exit(0 if $(now) - $start < 3.5 else 1)" || fail "two 2 s evals in different workspaces took over 3.5 s"
+# Keys at a person's pace in two workspaces at once: the window has one first responder, and each tab gets its own.
+check "Page" -w alpha eval "() => { window.wasQ = q.value; q.value = ''; q.focus() }"
+check "Page" -w beta eval "() => { window.wasQ = q.value; q.value = ''; q.focus() }"
+AGWEB_INSTANT= "$agweb" -w alpha type 'alpha types here' >/dev/null & a=$!
+AGWEB_INSTANT= "$agweb" -w beta type 'beta types too' >/dev/null & b=$!
+wait $a || fail "parallel type in alpha failed"
+wait $b || fail "parallel type in beta failed"
+check '"alpha types here"' -w alpha eval 'q.value'
+check '"beta types too"' -w beta eval 'q.value'
+check "Page" -w alpha eval "() => { q.value = wasQ }"
+check "Page" -w beta eval "() => { q.value = wasQ }"
+check "dashboard hidden" dashboard --hide
+check '"dashboard":false' list --json
 
 echo "== profiles: fresh by default, shared when named alike"
 check '"who=alpha"' -w alpha eval "() => { document.cookie = 'who=alpha'; return document.cookie }"

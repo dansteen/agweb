@@ -22,6 +22,8 @@ final class BrowserModel {
     /// A tile's page area moved, in the dashboard's coordinates; nil when it left the screen.
     @ObservationIgnored var onTileFrame: ((Int, CGRect?) -> Void)?
     @ObservationIgnored var onDisplay: ((Int) -> Void)?
+    /// The person's autofill menu: fill part of a login into the tab with this id (Autofill.swift).
+    @ObservationIgnored var onAutofill: ((VaultLogin, AutofillPart, Int) async -> Result<String, Failure>)?
     @ObservationIgnored var onCloseTab: ((Tab) -> Void)?
     @ObservationIgnored var onCloseWorkspace: ((Workspace) -> Void)?
     @ObservationIgnored var onNewTab: ((Workspace?) -> Void)?
@@ -30,7 +32,10 @@ final class BrowserModel {
 
     /// The workspace the dashboard shows the tabs of: chosen at its top or in the sidebar, and following the tab the
     /// window shows, so ⌘D opens on the agent being watched.
-    var dashboardWorkspace: String?
+    var dashboardWorkspace: String? {
+        didSet { if dashboardWorkspace != oldValue, dashboardOpen { onDashboardWorkspace?() } }
+    }
+    @ObservationIgnored var onDashboardWorkspace: (() -> Void)?
 
     func display(_ id: Int) {
         displayedTabID = id
@@ -75,7 +80,7 @@ final class Workspace: Identifiable {
     var lastCommand: String?
     var lastCommandAt: Date?
     @ObservationIgnored var acceptDialogs = false
-    /// Where downloads nobody named go: the last command's `--download-dir`, by default its caller's `.agweb/`.
+    /// Where downloads nobody named go: the last command's `--download-dir`, by default `~/Downloads`.
     @ObservationIgnored var downloadDir: URL?
     /// The tab ids and current tab the agent last saw in a reply, so unchanged tabs aren't listed again.
     @ObservationIgnored var tabsShown: [Int] = []

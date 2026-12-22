@@ -14,6 +14,7 @@ extension MainWindow: NSToolbarDelegate, NSTextFieldDelegate, NSToolbarItemValid
     private static let dashboardItem = NSToolbarItem.Identifier("dashboard")
     private static let usage = NSToolbarItem.Identifier("usage")
     private static let find = NSToolbarItem.Identifier("find")
+    private static let autofill = NSToolbarItem.Identifier("autofill")
 
     func installToolbar() {
         urlField.placeholderString = "Enter address"
@@ -34,7 +35,7 @@ extension MainWindow: NSToolbarDelegate, NSTextFieldDelegate, NSToolbarItemValid
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.toggleSidebar, Self.dashboardItem, .sidebarTrackingSeparator, Self.back, Self.forward, Self.reload,
-         .flexibleSpace, Self.address, Self.usage, Self.find, .flexibleSpace, Self.newTabItem]
+         .flexibleSpace, Self.address, Self.usage, Self.find, .flexibleSpace, Self.autofill, Self.newTabItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -62,6 +63,18 @@ extension MainWindow: NSToolbarDelegate, NSTextFieldDelegate, NSToolbarItemValid
             item.view = findBar
             item.label = "Find"
             item.isHidden = !findOpen
+            return item
+        case Self.autofill:
+            // A button of its own, for the logins' popover to hang from.
+            autofillButton.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: "AutoFill")
+            autofillButton.bezelStyle = .toolbar
+            autofillButton.target = self
+            autofillButton.action = #selector(showAutofill(_:))
+            autofillButton.toolTip = "Fill a login from Bitwarden (⌘\\)"
+            item.view = autofillButton
+            item.label = "AutoFill"
+            // Only where Bitwarden's CLI is installed; found at launch.
+            item.isHidden = Vault.cli == nil || model.dashboardOpen
             return item
         case Self.back: configure(item, "Back", "chevron.left", #selector(goBack(_:)))
         case Self.forward: configure(item, "Forward", "chevron.right", #selector(goForward(_:)))
@@ -138,6 +151,7 @@ extension MainWindow: NSToolbarDelegate, NSTextFieldDelegate, NSToolbarItemValid
             item.isHidden = dashboard
         }
         for item in window.toolbar?.items ?? [] where item.itemIdentifier == Self.usage { item.isHidden = !dashboard }
+        for item in window.toolbar?.items ?? [] where item.itemIdentifier == Self.autofill { item.isHidden = dashboard || Vault.cli == nil }
         closeFindIfStale()
     }
 }

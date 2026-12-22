@@ -698,6 +698,87 @@ public enum PageScripts {
     return 'ok';
     """
 
+    /// The person's autofill (the toolbar's key): `username`, `password` and `code` are what to place, each optional.
+    /// A lone value goes into the focused field when that is one it could belong in, else into the field found for
+    /// it; a username and password together go to the login form's two fields. Every field filled is marked secret,
+    /// so snapshots hide its value. Returns what was filled, as words for the person.
+    public static let autofill = """
+    const W = window.__agweb || (window.__agweb = { refs: new Map(), ids: new WeakMap(), next: 0, doc: Math.random().toString(36).slice(2) });
+    const focusedIn = (doc) => {
+      let a = doc.activeElement;
+      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      try { if ((a?.tagName === 'IFRAME' || a?.tagName === 'FRAME') && a.contentDocument) return focusedIn(a.contentDocument); } catch {}
+      return a;
+    };
+    const collect = (root, out) => {
+      for (const el of root.querySelectorAll('*')) {
+        if (el.tagName === 'INPUT') out.push(el);
+        if (el.shadowRoot) collect(el.shadowRoot, out);
+        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { try { if (el.contentDocument) collect(el.contentDocument, out); } catch {} }
+      }
+      return out;
+    };
+    const usable = (el) => {
+      const r = el.getBoundingClientRect(), s = el.ownerDocument.defaultView.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly;
+    };
+    const kind = (el) => (el.getAttribute('type') || 'text').toLowerCase();
+    const textual = (el) => el?.tagName === 'INPUT' && ['text', 'email', 'tel', 'search', 'url', 'number'].includes(kind(el));
+    const hint = (el) => [el.autocomplete, el.name, el.id, el.getAttribute('aria-label'), el.placeholder].join(' ').toLowerCase();
+    const inputs = collect(document, []).filter(usable);
+    const focused = focusedIn(document);
+    const passwords = inputs.filter((el) => kind(el) === 'password');
+    const put = (el, text) => {
+      el.focus();
+      if (el.select) { try { el.select(); } catch {} }
+      if (!el.ownerDocument.execCommand('insertText', false, text) || el.value !== text) {
+        Object.getOwnPropertyDescriptor(el.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(el, text);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      (W.secrets ||= new WeakSet()).add(el);
+    };
+    const passwordField = () => (focused?.tagName === 'INPUT' && kind(focused) === 'password' && usable(focused) ? focused : null)
+      ?? passwords.find((el) => /current-password/.test(el.autocomplete)) ?? passwords.find((el) => !/new-password/.test(el.autocomplete)) ?? passwords[0];
+    const usernameField = (lone) => {
+      if (lone && textual(focused) && usable(focused)) return focused;
+      const first = passwords[0];
+      const before = first ? inputs.slice(0, inputs.indexOf(first)).filter(textual) : [];
+      const inForm = first?.form ? before.filter((el) => el.form === first.form) : before;
+      return inForm.at(-1) ?? before.at(-1)
+        ?? inputs.find((el) => textual(el) && /\\b(username|email)\\b/.test(el.autocomplete))
+        ?? inputs.find((el) => kind(el) === 'email')
+        ?? inputs.find((el) => textual(el) && /user|email|login|account|ident/.test(hint(el)))
+        ?? (textual(focused) && usable(focused) ? focused : undefined);
+    };
+    const codeField = () => (focused?.tagName === 'INPUT' && usable(focused) && (textual(focused) || kind(focused) === 'password') ? focused : null)
+      ?? inputs.find((el) => /one-time-code/.test(el.autocomplete))
+      ?? inputs.find((el) => (textual(el) || kind(el) === 'password') && /otp|totp|2fa|mfa|verif|token|code/.test(hint(el)));
+    const done = [];
+    if (username != null && password != null) {
+      const user = usernameField(false), pass = passwordField();
+      if (!user && !pass) throw new Error('no login fields on this page; click a field, then fill it by itself');
+      if (user && user !== pass) { put(user, username); done.push('username'); }
+      if (pass) { put(pass, password); done.push('password'); }
+    } else if (username != null) {
+      const user = usernameField(true);
+      if (!user) throw new Error('no username field found; click the field first');
+      put(user, username); done.push('username');
+    } else if (password != null) {
+      const pass = passwordField() ?? (focused?.tagName === 'INPUT' && usable(focused) ? focused : undefined);
+      if (!pass) throw new Error('no password field found; click the field first');
+      put(pass, password); done.push('password');
+    } else if (code != null) {
+      const field = codeField();
+      if (!field) throw new Error('no code field found; click the field first');
+      // One box per digit: the code goes across the boxes from the one found.
+      const boxes = field.maxLength === 1 ? inputs.slice(inputs.indexOf(field)).filter((el) => el.maxLength === 1).slice(0, code.length) : [];
+      if (boxes.length === code.length) boxes.forEach((el, i) => put(el, code[i])); else put(field, code);
+      done.push('code');
+    }
+    return done.join(' and ');
+    """
+
     public static let insertText = """
     const focusedDocument = (doc) => { const a = doc.activeElement; try { if ((a?.tagName === 'IFRAME' || a?.tagName === 'FRAME') && a.contentDocument) return focusedDocument(a.contentDocument); } catch {} return doc; };
     if (!focusedDocument(document).execCommand('insertText', false, text)) throw new Error('no editable element is focused');

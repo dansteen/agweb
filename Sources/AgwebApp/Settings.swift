@@ -16,6 +16,10 @@ enum Settings {
     static let columns = "dashboardColumns"
     static let textSize = "textSize"
     static let adBlock = "blockAds"
+    /// Where Bitwarden's `bw` is, when not in one of the usual places.
+    static let bitwardenCLI = "bitwardenCLI"
+    /// A command that prints a Bitwarden session key, run instead of asking for the master password.
+    static let bitwardenUnlock = "bitwardenUnlock"
 }
 
 /// The sidebar's and the dashboard's text; pages have their own zoom (⌘+, ⌘−).
@@ -33,6 +37,8 @@ struct SettingsView: View {
     @AppStorage(Settings.columns, store: Settings.store) private var columns = 0
     @AppStorage(Settings.textSize, store: Settings.store) private var textSize = TextSize.medium
     @AppStorage(Settings.adBlock, store: Settings.store) private var adBlock = true
+    @AppStorage(Settings.bitwardenCLI, store: Settings.store) private var bitwardenCLI = ""
+    @AppStorage(Settings.bitwardenUnlock, store: Settings.store) private var bitwardenUnlock = ""
     @State private var adBlockStatus = ""
     @State private var skill: [String] = []
     @State private var cli = ""
@@ -57,6 +63,13 @@ struct SettingsView: View {
                     .disabled(!adBlock)
                 }
                 Text("uBlock Origin's lists. Agents can turn it off for their own workspace.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Passwords") {
+                LabeledContent("Bitwarden", value: Vault.cli.map { "bw at \($0.path)" } ?? "bw not found")
+                TextField("Path to bw", text: $bitwardenCLI, prompt: Text("found automatically"))
+                TextField("Unlock command", text: $bitwardenUnlock, prompt: Text("none: ask for the master password"))
+                Text("The key in the toolbar (⌘\\) fills logins for the page you are on; agents can't use it. An unlock command prints a session key, for a Touch ID helper. The key appears after a restart once bw is installed.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Dashboard") {
                 Picker("Columns", selection: $columns) {

@@ -44,7 +44,7 @@ agweb -w task open -p work https://app.example.com # lands logged in if the prof
 agweb -w task fill 'role=textbox[name="Email"]' "$EMAIL" # credentials come from the project (pass, env), never from you
 agweb -w task fill 'role=textbox[name="Password"]' --secret-cmd 'pass show site' # never "$(pass show site)": that puts it in your transcript
 agweb -w task click 'role=button[name="Sign in"]' && agweb -w task wait --url=/dashboard --timeout=60000
-agweb -w task ask "Please sign in, then click Done" --url=/dashboard # no credentials: hand the tab to the person
+agweb -w task ask "Please sign in, then click Done" --url=/dashboard # no credentials: hand the tab to the person, who can fill from their password manager
 ```
 
 The profile is fixed at `open`: `close`, then `open -p`. `--secret-cmd CMD` (`pass show site`, `op read op://vault/site/password`, `bw get password site`) and `--secret-file PATH` take the first line; the value shows as `<hidden>` in every reply.
