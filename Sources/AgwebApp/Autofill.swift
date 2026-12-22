@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 import WebKit
 
-// The person's autofill: the toolbar's key (⌘\) lists the Bitwarden logins for the displayed page, and a click fills
+// The person's autofill: the toolbar's key (⇧⌘L, or the shortcut in Settings) lists the Bitwarden logins for the displayed page, and a click fills
 // the username, the password, both, or the authenticator code. It is theirs alone: nothing on the socket reaches the
 // vault, so an agent that needs a login runs `ask` (the raised hand) and the person fills from here.
 //
@@ -230,7 +230,7 @@ extension Browser {
 }
 
 extension MainWindow {
-    /// The toolbar's key, ⌘\ and the key in `ask`'s bar: the logins for the displayed tab, under the toolbar button.
+    /// The toolbar's key, its shortcut and the key in `ask`'s bar: the logins for the displayed tab, under the toolbar button.
     @objc func showAutofill(_ sender: Any?) {
         if autofillPopover.isShown { return autofillPopover.performClose(sender) }
         guard !model.dashboardOpen, let tab = model.displayedTab else { return NSSound.beep() }
@@ -380,5 +380,92 @@ struct AutofillView: View {
                 note = failure.description
             }
         }
+    }
+}
+
+/// The autofill menu item's shortcut: ⇧⌘L unless Settings ▸ Passwords recorded another.
+@MainActor
+enum AutofillShortcut {
+    static var current: Shortcut {
+        Settings.store.string(forKey: Settings.autofillShortcut).flatMap { Shortcut($0) } ?? Shortcut(Shortcut.autofill)!
+    }
+
+    @discardableResult
+    static func configure(_ item: NSMenuItem) -> NSMenuItem {
+        let shortcut = current
+        var mask: NSEvent.ModifierFlags = []
+        if shortcut.command { mask.insert(.command) }
+        if shortcut.option { mask.insert(.option) }
+        if shortcut.control { mask.insert(.control) }
+        if shortcut.shiftInMask { mask.insert(.shift) }
+        item.keyEquivalent = shortcut.key
+        item.keyEquivalentModifierMask = mask
+        return item
+    }
+
+    private static func items(in menu: NSMenu?) -> [NSMenuItem] {
+        (menu?.items ?? []).flatMap { [$0] + items(in: $0.submenu) }
+    }
+
+    /// After Settings changed it.
+    static func apply() {
+        items(in: NSApp.mainMenu).filter { $0.action == #selector(MainWindow.showAutofill(_:)) }.forEach { configure($0) }
+    }
+
+    /// The other menu command already on `shortcut`, if one is.
+    static func taken(_ shortcut: Shortcut) -> String? {
+        var mask: NSEvent.ModifierFlags = []
+        if shortcut.command { mask.insert(.command) }
+        if shortcut.option { mask.insert(.option) }
+        if shortcut.control { mask.insert(.control) }
+        if shortcut.shiftInMask { mask.insert(.shift) }
+        let all: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        return items(in: NSApp.mainMenu).first {
+            $0.action != #selector(MainWindow.showAutofill(_:)) && !$0.keyEquivalent.isEmpty
+                && $0.keyEquivalent == shortcut.key && $0.keyEquivalentModifierMask.intersection(all) == mask
+        }?.title
+    }
+}
+
+/// Settings' shortcut button: after a click, the next key press with Command or Control becomes the shortcut.
+@MainActor @Observable
+final class ShortcutRecorder {
+    private(set) var recording = false
+    var note = ""
+    @ObservationIgnored private var monitor: Any?
+
+    func toggle(_ done: @escaping (Shortcut) -> Void) {
+        if recording { return stop() }
+        note = ""
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.recording else { return event }
+            // Esc keeps the old one.
+            if event.keyCode == 53 { self.stop(); return nil }
+            let flags = event.modifierFlags
+            guard let key = event.charactersIgnoringModifiers, key.count == 1, key != " ", key.unicodeScalars.allSatisfy({ $0.value > 32 && $0.value < 0xF700 }) else {
+                self.note = "Use a letter, digit or symbol key."
+                return nil
+            }
+            let shortcut = Shortcut(key: key, command: flags.contains(.command), shift: flags.contains(.shift),
+                                    option: flags.contains(.option), control: flags.contains(.control))
+            guard shortcut.command || shortcut.control else {
+                self.note = "Hold ⌘ or ⌃ with the key."
+                return nil
+            }
+            if let title = AutofillShortcut.taken(shortcut) {
+                self.note = "\(shortcut.display) is \(title)."
+                return nil
+            }
+            self.stop()
+            done(shortcut)
+            return nil
+        }
+    }
+
+    func stop() {
+        recording = false
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
     }
 }

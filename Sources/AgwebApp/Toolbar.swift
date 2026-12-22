@@ -70,7 +70,7 @@ extension MainWindow: NSToolbarDelegate, NSTextFieldDelegate, NSToolbarItemValid
             autofillButton.bezelStyle = .toolbar
             autofillButton.target = self
             autofillButton.action = #selector(showAutofill(_:))
-            autofillButton.toolTip = "Fill a login from Bitwarden (⌘\\)"
+            autofillButton.toolTip = "Fill a login from Bitwarden"
             item.view = autofillButton
             item.label = "AutoFill"
             // Only where Bitwarden's CLI is installed; found at launch.

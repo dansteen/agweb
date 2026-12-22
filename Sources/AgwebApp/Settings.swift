@@ -8,7 +8,7 @@ enum Settings {
     /// never changes or deletes the person's.
     static let store: UserDefaults = {
         let store = Agweb.isDefaultRoot ? .standard : UserDefaults(suiteName: Agweb.settingsSuite(root: Agweb.root))!
-        store.register(defaults: [showUsage: true, adBlock: true])
+        store.register(defaults: [showUsage: true, adBlock: true, autofillShortcut: Shortcut.autofill])
         return store
     }()
     static let showUsage = "dashboardShowsUsage"
@@ -17,6 +17,8 @@ enum Settings {
     static let textSize = "textSize"
     static let adBlock = "blockAds"
     /// Where Bitwarden's `bw` is, when not in one of the usual places.
+    /// The autofill menu's shortcut, as `Shortcut` text.
+    static let autofillShortcut = "autofillShortcut"
     static let bitwardenCLI = "bitwardenCLI"
     /// A command that prints a Bitwarden session key, run instead of asking for the master password.
     static let bitwardenUnlock = "bitwardenUnlock"
@@ -38,6 +40,8 @@ struct SettingsView: View {
     @AppStorage(Settings.textSize, store: Settings.store) private var textSize = TextSize.medium
     @AppStorage(Settings.adBlock, store: Settings.store) private var adBlock = true
     @AppStorage(Settings.bitwardenCLI, store: Settings.store) private var bitwardenCLI = ""
+    @AppStorage(Settings.autofillShortcut, store: Settings.store) private var autofillShortcut = Shortcut.autofill
+    @State private var recorder = ShortcutRecorder()
     @AppStorage(Settings.bitwardenUnlock, store: Settings.store) private var bitwardenUnlock = ""
     @State private var adBlockStatus = ""
     @State private var skill: [String] = []
@@ -66,9 +70,18 @@ struct SettingsView: View {
             }
             Section("Passwords") {
                 LabeledContent("Bitwarden", value: Vault.cli.map { "bw at \($0.path)" } ?? "bw not found")
+                LabeledContent("Shortcut") {
+                    Button(recorder.recording ? "Press the keys…" : (Shortcut(autofillShortcut) ?? AutofillShortcut.current).display) {
+                        recorder.toggle { autofillShortcut = $0.text; AutofillShortcut.apply() }
+                    }
+                    .help("Click, then press the new shortcut; Esc keeps this one")
+                    Button("Reset") { recorder.stop(); recorder.note = ""; autofillShortcut = Shortcut.autofill; AutofillShortcut.apply() }
+                        .disabled(autofillShortcut == Shortcut.autofill)
+                }
+                if !recorder.note.isEmpty { Text(recorder.note).font(.caption).foregroundStyle(.red) }
                 TextField("Path to bw", text: $bitwardenCLI, prompt: Text("found automatically"))
                 TextField("Unlock command", text: $bitwardenUnlock, prompt: Text("none: ask for the master password"))
-                Text("The key in the toolbar (⌘\\) fills logins for the page you are on; agents can't use it. An unlock command prints a session key, for a Touch ID helper. The key appears after a restart once bw is installed.")
+                Text("The key in the toolbar fills logins for the page you are on; agents can't use it. An unlock command prints a session key, for a Touch ID helper. The key appears after a restart once bw is installed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Dashboard") {
