@@ -698,10 +698,14 @@ public enum PageScripts {
     return 'ok';
     """
 
-    /// The person's autofill (the toolbar's key): `username`, `password` and `code` are what to place, each optional.
-    /// A lone value goes into the focused field when that is one it could belong in, else into the field found for
-    /// it; a username and password together go to the login form's two fields. Every field filled is marked secret,
-    /// so snapshots hide its value. Returns what was filled, as words for the person.
+    /// The person's autofill (the toolbar's key and its shortcut): `username`, `password` and `code` are what to
+    /// place, each optional. A lone value goes into the focused field when that is one it could belong in, else into
+    /// the field found for it; a username and password together go to the login form's two fields. Every field filled
+    /// is marked secret, so snapshots hide its value. Returns what was filled, as words for the person.
+    /// With `probe` nothing is placed: the answer is JSON, `part` (what this page takes now: login, username,
+    /// password or code; `afterPassword` says the password went in already, so a field that says nothing about
+    /// itself is the code's) and `fields`, a name for the fields that part would fill, the same for the same
+    /// elements of one document and never for others.
     public static let autofill = """
     const W = window.__agweb || (window.__agweb = { refs: new Map(), ids: new WeakMap(), next: 0, doc: Math.random().toString(36).slice(2) });
     const focusedIn = (doc) => {
@@ -754,6 +758,25 @@ public enum PageScripts {
     const codeField = () => (focused?.tagName === 'INPUT' && usable(focused) && (textual(focused) || kind(focused) === 'password') ? focused : null)
       ?? inputs.find((el) => /one-time-code/.test(el.autocomplete))
       ?? inputs.find((el) => (textual(el) || kind(el) === 'password') && /otp|totp|2fa|mfa|verif|token|code/.test(hint(el)));
+    if (probe) {
+      const marks = (W.autofillFields ||= new WeakMap());
+      const mark = (el) => { if (!marks.has(el)) marks.set(el, W.autofillNext = (W.autofillNext || 0) + 1); return marks.get(el) + kind(el); };
+      const says = (el, what) => what.test(hint(el));
+      const isCode = (el) => /one-time-code/.test(el.autocomplete) || (says(el, /otp|totp|2fa|mfa|verif|token|code/) && !says(el, /post|zip|country|promo|coupon|discount/));
+      const isUser = (el) => kind(el) === 'email' || says(el, /user|email|login|account|ident/);
+      const at = textual(focused) && usable(focused) ? focused : null;
+      const pass = passwordField();
+      let part;
+      if (pass && afterPassword && pass === focused && isCode(pass) && !/current-password/.test(pass.autocomplete)) part = 'code';
+      else if (pass) { const user = usernameField(false); part = user && user !== pass ? 'login' : 'password'; }
+      else if (at) part = /one-time-code/.test(at.autocomplete) ? 'code' : isUser(at) ? 'username' : isCode(at) ? 'code' : afterPassword ? 'code' : 'username';
+      else if (inputs.some((el) => /one-time-code/.test(el.autocomplete))) part = 'code';
+      else if (inputs.some((el) => textual(el) && isUser(el))) part = 'username';
+      else if (codeField()) part = 'code';
+      else throw new Error('no login fields on this page; click a field first');
+      const fields = part === 'login' ? [usernameField(false), pass] : part === 'password' ? [pass] : part === 'code' ? [codeField()] : [usernameField(true)];
+      return JSON.stringify({ part, fields: (W.doc ||= Math.random().toString(36).slice(2)) + ':' + fields.filter(Boolean).map(mark).join(',') });
+    }
     const done = [];
     if (username != null && password != null) {
       const user = usernameField(false), pass = passwordField();

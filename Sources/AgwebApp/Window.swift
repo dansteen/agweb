@@ -498,7 +498,7 @@ private struct AskBar: View {
             Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
             Text(message).lineLimit(3).frame(maxWidth: 480, alignment: .leading)
             if let autofill {
-                Button(action: autofill) { Image(systemName: "key.fill") }.help("Fill a login from Bitwarden (\(AutofillShortcut.current.display))")
+                Button(action: autofill) { Image(systemName: "key.fill") }.help("Logins from Bitwarden for this site (\(AutofillShortcut.current.display) fills the first)")
             }
             // No Return shortcut: it would take Enter from the login form under the bar.
             Button("Done", action: done)

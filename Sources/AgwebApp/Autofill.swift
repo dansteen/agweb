@@ -4,18 +4,19 @@ import Observation
 import SwiftUI
 import WebKit
 
-// The person's autofill: the toolbar's key (⇧⌘L, or the shortcut in Settings) lists the Bitwarden logins for the displayed page, and a click fills
-// the username, the password, both, or the authenticator code. It is theirs alone: nothing on the socket reaches the
-// vault, so an agent that needs a login runs `ask` (the raised hand) and the person fills from here.
+// The person's autofill: the toolbar's key lists the Bitwarden logins for the displayed page, and a click fills or
+// copies the username, the password or the authenticator code. Its shortcut (⇧⌘L, or the one in Settings) fills
+// without the list: what the page takes now, from the first login; pressed again on the same fields, from the next
+// one; on other fields (the password step, the code page), the rest of the same login. It is theirs alone: nothing
+// on the socket reaches the vault, so an agent that needs a login runs `ask` (the raised hand) and the person fills
+// from here.
 //
-// The logins come from Bitwarden's CLI, `bw list items --url`, which matches the page as Bitwarden's own autofill
-// does. The vault is unlocked once per run of the app: by Touch ID through the Bitwarden desktop app where `bw` can
+// The logins come from Bitwarden's CLI: those `bw list items --url` matches as Bitwarden's own autofill does, and
+// every other one with an address on the page's base domain (`--search`), so a login saved for one host of a site
+// is offered on all of them. The vault is unlocked once per run of the app: by Touch ID through the Bitwarden desktop app where `bw` can
 // ask it (bw 2026.11.2 and later, with the desktop app running and its biometric unlock on), else by the master
 // password typed into the popover; a command of the person's that prints a session key (Settings) replaces both.
 // The session key and the logins of the last few minutes live in memory only.
-
-/// What a click in the menu fills.
-enum AutofillPart { case login, username, password, code }
 
 @MainActor @Observable
 final class Vault {
@@ -36,8 +37,10 @@ final class Vault {
 
     private(set) var phase = Phase.idle
     private(set) var logins: [VaultLogin] = []
-    /// The site the logins are for (scheme, host and port); fills are refused once the tab has left it.
-    private(set) var origin = ""
+    /// The site the logins are for (the page's base domain); fills are refused once the tab has left it.
+    private(set) var site = ""
+    /// The page's host, for the popover's title.
+    private(set) var host = ""
     @ObservationIgnored private var lookup = ""
     @ObservationIgnored private var session: String?
     @ObservationIgnored private var cache = VaultCache()
@@ -67,22 +70,30 @@ final class Vault {
     /// The logins for `page`: from the last few minutes' answers, else from the vault. `reload` syncs with the server
     /// first, for a login just saved elsewhere.
     func show(page: String, reload: Bool = false) async {
-        guard let lookup = Bitwarden.lookupURL(for: page), let origin = Bitwarden.origin(of: page) else {
-            self.origin = ""
+        guard let lookup = Bitwarden.lookupURL(for: page), let site = Bitwarden.site(of: page), let host = URLComponents(string: page)?.host?.lowercased() else {
+            self.site = ""
+            self.host = ""
             logins = []
             phase = .failed("This page has no web address to look up.")
             return
         }
         self.lookup = lookup
-        self.origin = origin
+        self.site = site
+        self.host = host
         biometricsDeclined = false
-        if !reload, let cached = cache.logins(for: origin) {
-            logins = cached
+        if !reload, let cached = cache.logins(for: site) {
+            // Kept by site, ordered for this host.
+            logins = Bitwarden.ranked(cached, host: host)
             phase = .loaded
             return
         }
         logins = []
         await load(sync: reload)
+    }
+
+    /// Whether `page`'s logins are at hand, so the shortcut can fill without the popover.
+    func remembers(_ page: String) -> Bool {
+        Bitwarden.site(of: page).flatMap { cache.logins(for: $0) } != nil
     }
 
     private func load(sync: Bool) async {
@@ -141,12 +152,15 @@ final class Vault {
     private func loadItems(_ cli: URL, sync: Bool) async {
         phase = .loading
         // The popover may have turned to another site while the vault answered.
-        let asked = origin, url = lookup
+        let asked = site, url = lookup, key = session
         if sync { _ = await Self.run(cli, ["sync"], session: session) }
-        let result = await Self.run(cli, ["list", "items", "--url", url], session: session)
-        guard asked == origin else { return }
-        guard result.status == 0 else {
-            let message = Self.firstLine(result.err)
+        // Both read the local vault, so they run side by side.
+        async let matching = Self.run(cli, ["list", "items", "--url", url], session: key)
+        async let searching = Self.run(cli, ["list", "items", "--search", asked], session: key)
+        let (result, search) = await (matching, searching)
+        guard asked == site else { return }
+        guard result.status == 0, search.status == 0 else {
+            let message = Self.firstLine(result.status == 0 ? search.err : result.err)
             if message.localizedCaseInsensitiveContains("locked") || message.localizedCaseInsensitiveContains("session") || message.isEmpty {
                 session = nil
                 cache.clear()
@@ -157,7 +171,8 @@ final class Vault {
             return
         }
         do {
-            logins = try Bitwarden.logins(fromItems: Data(result.out.utf8))
+            logins = Bitwarden.offered(matched: try Bitwarden.logins(fromItems: Data(result.out.utf8)),
+                                       found: try Bitwarden.logins(fromItems: Data(search.out.utf8)), site: asked, host: host)
             cache.store(logins, for: asked)
             phase = .loaded
         } catch {
@@ -247,12 +262,99 @@ extension Browser {
     /// Fills `part` of `login` into the tab the menu was opened on; returns what was filled, in words. The values are
     /// hidden in agents' replies and snapshots, as `fill --secret-cmd`'s are.
     func autofill(_ login: VaultLogin, _ part: AutofillPart, tabID: Int) async -> Result<String, Failure> {
-        guard let tab = model.workspaces.lazy.flatMap(\.tabs).first(where: { $0.id == tabID }) else { return .failure(Failure("The tab was closed.")) }
-        // The logins were matched to one site; a tab that has since gone elsewhere gets none of them.
-        guard !Vault.shared.origin.isEmpty, Bitwarden.origin(of: tab.webView.url?.absoluteString ?? "") == Vault.shared.origin else {
-            return .failure(Failure("The tab is on another site now; open the menu again."))
+        guard let tab = autofillTab(tabID) else { return .failure(Failure("The tab was closed.")) }
+        guard let site = autofillSite(tab) else { return .failure(Failure("The tab is on another site now; open the menu again.")) }
+        // One value goes where the keyboard is, a field in a cross-origin frame included; a whole login goes to
+        // the page's own form.
+        let frame = part == .login ? nil : await tab.focusedFrame()
+        let result = await place(login, part, in: tab, frame: frame)
+        // The shortcut carries on with the login picked here.
+        if case .success = result { remember(login, part, fields: "", site: site, tabID: tabID) }
+        return result
+    }
+
+    /// The shortcut: fills what the page takes now (the login form, or the one field of a sign-in in steps) from the
+    /// login `AutofillCycle` picks, and says which, for the note over the page.
+    func autofillNext(tabID: Int) async -> Result<String, Failure> {
+        guard let tab = autofillTab(tabID) else { return .failure(Failure("The tab was closed.")) }
+        guard let site = autofillSite(tab) else { return .failure(Failure("The tab is on another site now.")) }
+        let logins = Vault.shared.logins
+        let last = autofillCycles[tabID].flatMap { $0.site == site ? $0 : nil }
+        let arguments: [String: Any] = ["username": NSNull(), "password": NSNull(), "code": NSNull(), "probe": true, "afterPassword": last?.passwordFilled ?? false]
+        // The frame with the keyboard first (a sign-in form in a cross-origin frame), then the page.
+        var frame = await tab.focusedFrame()
+        var answer = try? await tab.call(PageScripts.autofill, arguments, frame: frame)
+        if answer == nil, frame != nil {
+            frame = nil
+            answer = try? await tab.call(PageScripts.autofill, arguments, frame: nil)
         }
-        var arguments: [String: Any] = ["username": NSNull(), "password": NSNull(), "code": NSNull()]
+        guard let answer, let probe = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: String],
+              let part = probe["part"].flatMap(AutofillPart.init(rawValue:)), let fields = probe["fields"] else {
+            return .failure(Failure("No login fields on this page; click a field first."))
+        }
+        let word = part == .login ? "username and password" : part == .code ? "authenticator code" : part.rawValue
+        guard let login = AutofillCycle.next(among: logins, part: part, fields: fields, site: site, last: last) else {
+            let current = last.flatMap { last in logins.first { $0.id == last.loginID } }
+            return .failure(Failure(current.map { "\(Self.title($0)) has no \(word)." } ?? "No login for this site has a \(word)."))
+        }
+        let result = await place(login, part, in: tab, frame: frame)
+        guard case .success(let filled) = result else { return result }
+        remember(login, part, fields: fields, site: site, tabID: tabID)
+        let able = logins.filter { $0.has(part) }
+        let place = able.count > 1 ? able.firstIndex { $0.id == login.id }.map { "  ·  \($0 + 1) of \(able.count), \(AutofillShortcut.current.display) for the next" } ?? "" : ""
+        return .success("Filled the \(filled): \(Self.title(login))\(place)")
+    }
+
+    /// Puts `part` of `login` on the clipboard, for a field the fill can't reach. Marked concealed, so clipboard
+    /// managers keep no copy, and taken off again after a minute and a half unless something else was copied since.
+    func autofillCopy(_ login: VaultLogin, _ part: AutofillPart) async -> Result<String, Failure> {
+        let value: String, word: String
+        switch part {
+        case .login, .username: (value, word) = (login.username, "username")
+        case .password: (value, word) = (login.password, "password")
+        case .code:
+            guard let code = await Vault.shared.code(for: login) else { return .failure(Failure("Bitwarden gave no code for \(login.name).")) }
+            (value, word) = (code, "code")
+        }
+        guard !value.isEmpty else { return .failure(Failure("\(login.name) has no \(word).")) }
+        // Pasted into a page, it must not come back in an agent's reply.
+        if part == .password || part == .code { hideInReplies(value) }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(value, forType: .string)
+        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        let count = board.changeCount
+        Task {
+            try? await Task.sleep(for: .seconds(90))
+            if board.changeCount == count { board.clearContents() }
+        }
+        return .success(word)
+    }
+
+    private static func title(_ login: VaultLogin) -> String {
+        let name = login.name.isEmpty ? "Login" : login.name
+        return login.username.isEmpty ? name : "\(name) (\(login.username))"
+    }
+
+    private func autofillTab(_ id: Int) -> Tab? {
+        model.workspaces.lazy.flatMap(\.tabs).first { $0.id == id }
+    }
+
+    /// The tab's site while it is the one the vault's logins were matched to; a tab that has since gone elsewhere
+    /// gets none of them.
+    private func autofillSite(_ tab: Tab) -> String? {
+        let site = Vault.shared.site
+        return !site.isEmpty && Bitwarden.site(of: tab.webView.url?.absoluteString ?? "") == site ? site : nil
+    }
+
+    private func remember(_ login: VaultLogin, _ part: AutofillPart, fields: String, site: String, tabID: Int) {
+        let last = autofillCycles[tabID]
+        let before = last?.site == site && last?.loginID == login.id && last?.passwordFilled == true
+        autofillCycles[tabID] = AutofillCycle(site: site, loginID: login.id, fields: fields, passwordFilled: before || part == .login || part == .password)
+    }
+
+    private func place(_ login: VaultLogin, _ part: AutofillPart, in tab: Tab, frame: Frame?) async -> Result<String, Failure> {
+        var arguments: [String: Any] = ["username": NSNull(), "password": NSNull(), "code": NSNull(), "probe": false, "afterPassword": false]
         switch part {
         case .login:
             guard !login.username.isEmpty || !login.password.isEmpty else { return .failure(Failure("\(login.name) has no username or password.")) }
@@ -271,27 +373,68 @@ extension Browser {
         }
         if part == .login || part == .password { hideInReplies(login.password) }
         do {
-            // One value goes where the keyboard is, a field in a cross-origin frame included; a whole login goes to
-            // the page's own form.
-            let frame = part == .login ? nil : await tab.focusedFrame()
-            let filled = try await tab.call(PageScripts.autofill, arguments, frame: frame)
-            return .success(filled)
+            return .success(try await tab.call(PageScripts.autofill, arguments, frame: frame))
         } catch {
             return .failure(Failure("\(error)".prefix(1).uppercased() + "\(error)".dropFirst() + "."))
         }
     }
 }
 
+/// A view over the page that lets every click through to it.
+private final class ClickThrough<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 extension MainWindow {
-    /// The toolbar's key, its shortcut and the key in `ask`'s bar: the logins for the displayed tab, under the toolbar button.
+    private static let autofillNote = NSUserInterfaceItemIdentifier("autofill-note")
+
+    /// The toolbar's key, the menu's Show Logins and the key in `ask`'s bar: the logins for the displayed tab, under the toolbar button.
     @objc func showAutofill(_ sender: Any?) {
         if autofillPopover.isShown { return autofillPopover.performClose(sender) }
+        openAutofill(thenFill: false)
+    }
+
+    /// The shortcut: fills straight away (`Browser.autofillNext`) and says what in a note over the page. The popover
+    /// opens only for what needs the person first: a locked vault, no logins, a failure. Unlocked there, the fill follows.
+    @objc func fillAutofill(_ sender: Any?) {
+        if autofillPopover.isShown { autofillPopover.performClose(sender) }
         guard !model.dashboardOpen, let tab = model.displayedTab else { return NSSound.beep() }
         let tabID = tab.id, page = tab.webView.url?.absoluteString ?? tab.url
+        guard Vault.shared.remembers(page) else { return openAutofill(thenFill: true) }
+        Task {
+            await Vault.shared.show(page: page)
+            guard Vault.shared.phase == .loaded, !Vault.shared.logins.isEmpty else { return openAutofill(thenFill: false) }
+            await fillNext(tabID)
+        }
+    }
+
+    private func fillNext(_ tabID: Int) async {
+        let result = await model.onAutofillNext?(tabID) ?? .failure(Failure("The window closed."))
+        guard let webView = model.workspaces.lazy.flatMap(\.tabs).first(where: { $0.id == tabID })?.webView else { return }
+        switch result {
+        case .success(let what): showAutofillNote(what, failed: false, on: webView)
+        case .failure(let failure): showAutofillNote(failure.description, failed: true, on: webView)
+        }
+    }
+
+    private func openAutofill(thenFill: Bool) {
+        guard !model.dashboardOpen, let tab = model.displayedTab else { return NSSound.beep() }
+        let tabID = tab.id, page = tab.webView.url?.absoluteString ?? tab.url
+        let loaded: (() -> Void)? = !thenFill ? nil : { [weak self] in
+            // Closed meanwhile: the person turned to something else.
+            guard let self, self.autofillPopover.isShown else { return }
+            self.autofillPopover.performClose(nil)
+            Task { await self.fillNext(tabID) }
+        }
         let view = AutofillView(vault: .shared, page: page,
                                 fill: { [weak self] login, part in await self?.model.onAutofill?(login, part, tabID) ?? .failure(Failure("The window closed.")) },
+                                copy: { [weak self] login, part in await self?.model.onAutofillCopy?(login, part) ?? .failure(Failure("The window closed.")) },
+                                loaded: loaded,
                                 close: { [weak self] in self?.autofillPopover.performClose(nil) })
-        autofillPopover.contentViewController = NSHostingController(rootView: view)
+        let hosting = NSHostingController(rootView: view)
+        // The popover grows and shrinks with what the view shows: the logins arrive after it opens.
+        hosting.sizingOptions = [.preferredContentSize]
+        autofillPopover.contentViewController = hosting
         // The button, while the toolbar shows it; else the top of the page.
         if autofillButton.window === window, !autofillButton.isHiddenOrHasHiddenAncestor {
             autofillPopover.show(relativeTo: autofillButton.bounds, of: autofillButton, preferredEdge: .maxY)
@@ -301,24 +444,61 @@ extension MainWindow {
         }
         Task { await Vault.shared.show(page: page) }
     }
+
+    /// What the shortcut filled, or why not, at the top of the page for a few seconds.
+    func showAutofillNote(_ text: String, failed: Bool, on webView: WKWebView) {
+        guard let host = webView.superview else { return }
+        host.subviews.filter { $0.identifier == Self.autofillNote }.forEach { $0.removeFromSuperview() }
+        let note = ClickThrough(rootView: AutofillNote(text: text, failed: failed))
+        note.identifier = Self.autofillNote
+        let size = note.fittingSize, width = min(size.width, host.bounds.width - 32)
+        note.frame = NSRect(x: (host.bounds.width - width) / 2, y: host.bounds.height - topInset - size.height - 12, width: width, height: size.height)
+        note.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+        host.addSubview(note)
+        Task { [weak note] in
+            try? await Task.sleep(for: .seconds(failed ? 5 : 3.5))
+            // Removed, not hidden: a hidden hosting view over a page still takes its clicks.
+            note?.removeFromSuperview()
+        }
+    }
+}
+
+private struct AutofillNote: View {
+    let text: String
+    let failed: Bool
+
+    var body: some View {
+        Label(text, systemImage: failed ? "exclamationmark.triangle.fill" : "key.fill")
+            .lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(failed ? Color.red : Color.primary)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.separator))
+            .padding(4)
+    }
 }
 
 struct AutofillView: View {
     let vault: Vault
     let page: String
     let fill: (VaultLogin, AutofillPart) async -> Result<String, Failure>
+    let copy: (VaultLogin, AutofillPart) async -> Result<String, Failure>
+    /// From the shortcut: called once when the logins are there, to fill without a click.
+    let loaded: (() -> Void)?
     let close: () -> Void
     @State private var password = ""
     @State private var note = ""
     @State private var failed = false
     @State private var busy = false
+    @State private var listHeight: CGFloat = 0
+    @State private var told = false
     @FocusState private var typing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "key.fill").foregroundStyle(.secondary)
-                Text(URL(string: vault.origin)?.host ?? "Bitwarden").font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(vault.host.isEmpty ? "Bitwarden" : vault.host).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Button { reload() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Sync with Bitwarden and load again")
@@ -334,7 +514,12 @@ struct AutofillView: View {
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 360)
+        .onChange(of: vault.phase) { _, phase in
+            guard phase == .loaded, !vault.logins.isEmpty, !told, let loaded else { return }
+            told = true
+            loaded()
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -371,14 +556,17 @@ struct AutofillView: View {
             .onAppear { typing = true }
         case .loaded:
             if vault.logins.isEmpty {
-                Text("No logins in Bitwarden for this site.").foregroundStyle(.secondary)
+                Text("No logins in Bitwarden for \(vault.site).").foregroundStyle(.secondary)
             } else {
+                // As tall as its rows, up to a height that scrolls: a scroll view by itself asks for no height, and
+                // the popover would stay the size it opened at.
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(vault.logins) { login in row(login) }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
-                .frame(maxHeight: 360)
+                .frame(height: min(max(listHeight, 40), 440))
                 .disabled(busy)
             }
         }
@@ -394,19 +582,31 @@ struct AutofillView: View {
                 Spacer()
                 Button("Fill") { act(login, .login) }
                     .help("Fill the username and the password")
-                    .disabled(login.username.isEmpty && login.password.isEmpty)
+                    .disabled(!login.has(.login))
             }
-            HStack(spacing: 6) {
-                Button("Username") { act(login, .username) }.disabled(login.username.isEmpty)
-                Button("Password") { act(login, .password) }.disabled(login.password.isEmpty)
-                if !login.totp.isEmpty { Button("Code") { act(login, .code) }.help("Fill the authenticator code") }
+            HStack(spacing: 8) {
+                value(login, .username, "Username", "username")
+                value(login, .password, "Password", "password")
+                if login.has(.code) { value(login, .code, "Code", "authenticator code") }
+                Spacer(minLength: 0)
                 if login.passkeys > 0 {
-                    Label("Passkey", systemImage: "person.badge.key").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: "person.badge.key").foregroundStyle(.tertiary)
                         .help("This login has a passkey in Bitwarden. agweb can't sign in with passkeys yet.")
                 }
             }
             .controlSize(.small)
         }
+    }
+
+    /// One value's pair: fill it into the page, or copy it for where the fill doesn't reach.
+    private func value(_ login: VaultLogin, _ part: AutofillPart, _ title: String, _ word: String) -> some View {
+        HStack(spacing: 1) {
+            Button(title) { act(login, part) }.help("Fill the \(word)")
+            Button { act(login, part, copying: true) } label: { Image(systemName: "doc.on.doc") }
+                .help("Copy the \(word)")
+                .accessibilityLabel("Copy the \(word)")
+        }
+        .disabled(!login.has(part))
     }
 
     private func unlock() {
@@ -422,17 +622,17 @@ struct AutofillView: View {
         Task { await vault.show(page: page, reload: true) }
     }
 
-    private func act(_ login: VaultLogin, _ part: AutofillPart) {
+    private func act(_ login: VaultLogin, _ part: AutofillPart, copying: Bool = false) {
         busy = true
         Task {
-            let result = await fill(login, part)
+            let result = copying ? await copy(login, part) : await fill(login, part)
             busy = false
             switch result {
             case .success(let what):
                 // A whole login is the end of it; after one value the next is a click away.
-                if part == .login { return close() }
+                if part == .login, !copying { return close() }
                 failed = false
-                note = "Filled the \(what)."
+                note = copying ? "Copied the \(what); it leaves the clipboard in 90 seconds." : "Filled the \(what)."
             case .failure(let failure):
                 failed = true
                 note = failure.description
@@ -467,7 +667,7 @@ enum AutofillShortcut {
 
     /// After Settings changed it.
     static func apply() {
-        items(in: NSApp.mainMenu).filter { $0.action == #selector(MainWindow.showAutofill(_:)) }.forEach { configure($0) }
+        items(in: NSApp.mainMenu).filter { $0.action == #selector(MainWindow.fillAutofill(_:)) }.forEach { configure($0) }
     }
 
     /// The other menu command already on `shortcut`, if one is.
@@ -479,7 +679,7 @@ enum AutofillShortcut {
         if shortcut.shiftInMask { mask.insert(.shift) }
         let all: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
         return items(in: NSApp.mainMenu).first {
-            $0.action != #selector(MainWindow.showAutofill(_:)) && !$0.keyEquivalent.isEmpty
+            $0.action != #selector(MainWindow.fillAutofill(_:)) && !$0.keyEquivalent.isEmpty
                 && $0.keyEquivalent == shortcut.key && $0.keyEquivalentModifierMask.intersection(all) == mask
         }?.title
     }
