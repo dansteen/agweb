@@ -62,15 +62,18 @@ extension Browser {
         for tab in model.dashboardShown?.tabs ?? [] where tab.pendingURL == nil && tab.webView.url != nil {
             // Idle tabs keep their picture: a snapshot of a suspended tab would wake its process. The displayed tab is
             // hidden under the dashboard too; refreshing it every second kept the GPU process at 20% on YouTube.
-            // A live tile's picture is kept fresh too, for when it goes back to being a picture.
+            // A live tile covers its picture, so none is taken while it is tiled: a snapshot of a view drawn at a view
+            // scale came out as the page small in a corner. It gets one picture, at full size, once it leaves its tile.
+            if mainWindow.isTiled(tab.webView) {
+                tab.thumbnailStale = true
+                continue
+            }
             let active = tab.workspace.busy || tab.awakeUntil > Date() || !mainWindow.isHidden(tab.webView)
-            guard active || tab.thumbnail == nil else { continue }
-            // A tiled view's bounds are the tile; the page under them is that over the view scale. Without the rect the
-            // picture was the page's top left corner only.
-            let viewScale = MainWindow.viewScale(tab.webView)
-            config.rect = viewScale == 1 ? .null
-                : CGRect(origin: .zero, size: CGSize(width: tab.webView.bounds.width / viewScale, height: tab.webView.bounds.height / viewScale))
-            if let image = try? await tab.snapshot(config, timeout: 3) { tab.thumbnail = image }
+            guard active || tab.thumbnail == nil || tab.thumbnailStale else { continue }
+            if let image = try? await tab.snapshot(config, timeout: 3), !mainWindow.isTiled(tab.webView) {
+                tab.thumbnail = image
+                tab.thumbnailStale = false
+            }
         }
     }
 
@@ -122,7 +125,8 @@ struct DashboardView: View {
                                     model.display(tab.id)
                                 },
                                 close: { model.onCloseTab?(tab) },
-                                moved: { model.onTileFrame?(tab.id, $0) })
+                                // In the content area's coordinates: the grid's own, plus what the toolbar band insets it by.
+                                moved: { model.onTileFrame?(tab.id, $0?.offsetBy(dx: proxy.safeAreaInsets.leading, dy: proxy.safeAreaInsets.top)) })
                         }
                     }
                     .padding(16)
@@ -132,11 +136,16 @@ struct DashboardView: View {
                 // Another workspace's tiles are new views, not these moved.
                 .id(shown?.name)
             }
+            .coordinateSpace(name: Self.space)
         }
         // From AppKit: over a live tile the pointer is over a web view, where SwiftUI's hover can't see it.
         .onChange(of: model.pointerOverDashboard) { _, inside in frozen = inside ? tabs.map(\.id) : nil }
         .background(Color(nsColor: .windowBackgroundColor))
     }
+
+    /// Tile frames are measured in this, the dashboard's own space. Not `.global`: that is the window's, so the
+    /// sidebar's width put every live tile that far right of its place.
+    static let space = "dashboard"
 
     /// The content area's proportions below the toolbar, so a live tile shows the page's whole viewport unchanged.
     private func aspect(_ size: CGSize) -> CGFloat { size.width > 1 && size.height > 1 ? size.width / size.height : 16 / 10 }
@@ -283,8 +292,8 @@ private struct TabTile: View {
                 // On appearing too: onGeometryChange reports only a change, so a tile back at its old place said nothing.
                 .background(GeometryReader { geometry in
                     Color.clear
-                        .onAppear { moved(geometry.frame(in: .global)) }
-                        .onChange(of: geometry.frame(in: .global)) { _, frame in moved(frame) }
+                        .onAppear { moved(geometry.frame(in: .named(DashboardView.space))) }
+                        .onChange(of: geometry.frame(in: .named(DashboardView.space))) { _, frame in moved(frame) }
                 })
                 .onDisappear { moved(nil) }
                 .contentShape(Rectangle())

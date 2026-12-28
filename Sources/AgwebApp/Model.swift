@@ -390,6 +390,8 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
     var title = ""
     /// The dashboard's picture of the tab, and when an agent last acted on it (its place there).
     var thumbnail: NSImage?
+    /// The picture predates a spell as a live dashboard tile, and is retaken once the tab leaves the tile.
+    var thumbnailStale = false
     /// What the agent asked the person to do here (`ask`), while it waits.
     var asking: String?
     var url = ""
