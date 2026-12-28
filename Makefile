@@ -3,6 +3,7 @@
 #   make install    copy the app to /Applications (PREFIX=~/Applications for another place)
 #   make test       unit tests
 #   make selftest   every verb, in a throwaway instance on its own root; the app you use is untouched
+#   make crowd      several agents at work in the agweb you use, to interact with by hand (ARGS="--minutes 5 --ask")
 PREFIX ?= /Applications
 APP := build/Agweb.app
 INSTALLED := $(PREFIX)/Agweb.app
@@ -15,7 +16,7 @@ TESTFLAGS := -Xswiftc -F -Xswiftc $(CLT)/Frameworks -Xlinker -F -Xlinker $(CLT)/
 	-Xlinker -rpath -Xlinker $(CLT)/Frameworks -Xlinker -rpath -Xlinker $(CLT)/usr/lib
 endif
 
-.PHONY: all build install test selftest clean
+.PHONY: all build install test selftest crowd clean
 
 all: build
 
@@ -41,6 +42,9 @@ test:
 
 selftest:
 	AGWEB_CLI=$$(./scripts/build.sh --test) ./scripts/selftest.sh
+
+crowd:
+	./scripts/crowd.py $(ARGS)
 
 clean:
 	rm -rf .build build bin
