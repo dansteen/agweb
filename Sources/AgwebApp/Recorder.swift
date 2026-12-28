@@ -168,6 +168,9 @@ final class Recorder {
     /// Snapshot rects start at the top of the page, below that band, so only the height changes.
     private static func viewport(of webView: WKWebView) -> CGRect? {
         guard let window = webView.window, MainWindow.isRendering(window) else { return nil }
+        // A live dashboard tile has no band, and `Tab.snapshot` takes rects at full size.
+        let scale = MainWindow.viewScale(webView)
+        if scale != 1 { return CGRect(x: 0, y: 0, width: (webView.bounds.width / scale).rounded(), height: (webView.bounds.height / scale).rounded(.down)) }
         let inWindow = webView.convert(webView.bounds, to: nil)
         let inset = max(0, inWindow.maxY - window.contentLayoutRect.maxY)
         let height = webView.bounds.height - inset

@@ -717,6 +717,17 @@ check "dashboard shown: alpha's" -w alpha dashboard --filename="$dir/dash.png"
 [ "$(sips -g pixelWidth "$dir/dash.png" 2>/dev/null | awk '/pixelWidth/ {print $2}')" -gt 400 ] || fail "dashboard --filename wrote no picture"
 check '"dashboard":true' list --json
 check '"state":"hidden"' list --json
+# A live tile: the page is laid out and pictured as at full size, not as wide as its tile.
+"$agweb" dashboard --hide >/dev/null
+layout='() => { const e = document.createElement("div"); e.style.cssText = "position:absolute;left:0;right:0"; document.body.append(e); const w = e.offsetWidth; e.remove(); return innerWidth + " " + w }'
+full=$("$agweb" -w alpha --raw eval "$layout")
+"$agweb" -w alpha screenshot --filename="$dir/full.png" >/dev/null
+"$agweb" -w alpha dashboard >/dev/null; sleep 1
+"$agweb" -w alpha eval 1 >/dev/null; sleep 1
+tiled=$("$agweb" -w alpha --raw eval "$layout")
+[ "$full" = "$tiled" ] || fail "a live tile's page is laid out at $tiled, not $full"
+"$agweb" -w alpha screenshot --filename="$dir/tile.png" >/dev/null
+[ "$(sips -g pixelWidth "$dir/full.png" | tail -1)" = "$(sips -g pixelWidth "$dir/tile.png" | tail -1)" ] || fail "a live tile's screenshot is not full size"
 check "dashboard shown: beta's" -w beta dashboard
 # A caller without a workspace leaves the dashboard on the one it shows.
 check "dashboard shown: beta's" dashboard

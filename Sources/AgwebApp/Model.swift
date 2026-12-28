@@ -963,7 +963,18 @@ final class Tab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate, WKD
         }.map { Frame(info: $0, parent: nil, element: "") }
     }
 
+    /// `config.rect` is in the view's points at full size: in a live dashboard tile it is taken from the small view and
+    /// drawn at the size it would have had.
     func snapshot(_ config: WKSnapshotConfiguration? = nil, timeout: Double = 10) async throws -> NSImage {
+        let scale = MainWindow.viewScale(webView)
+        if scale != 1, let config, !config.rect.isNull {
+            if config.snapshotWidth == nil { config.snapshotWidth = NSNumber(value: config.rect.width) }
+            config.rect = config.rect.applying(CGAffineTransform(scaleX: scale, y: scale))
+        }
+        return try await snapshotAsIs(config, timeout: timeout)
+    }
+
+    private func snapshotAsIs(_ config: WKSnapshotConfiguration?, timeout: Double) async throws -> NSImage {
         try await withTimeout(timeout, "snapshot") { [webView] in
             try await withCheckedThrowingContinuation { continuation in
                 webView.takeSnapshot(with: config) { image, error in

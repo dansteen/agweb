@@ -172,31 +172,31 @@ final class MainWindow: NSObject, NSWindowDelegate {
             if open, Self.canScale, shown.contains(id), !host.isHidden, !heldFullSize.contains(key), let tile = tileFrames[id], tile.width > 1, full.width > 1 {
                 let saved = untiled[key] ?? (webView.frame, webView.autoresizingMask)
                 untiled[key] = saved
-                var scale = tile.width / full.width
+                // Whole points, up to one more than the tile: WebKit drops the fraction, which made the page a few
+                // pixels narrower than at full size and left a gap at the tile's edge.
+                let area = NSSize(width: tile.width.rounded(.up), height: tile.height.rounded(.up))
                 host.autoresizingMask = []
-                host.frame = NSRect(x: tile.minX, y: full.height - tile.maxY, width: tile.width, height: tile.height)
+                host.frame = NSRect(x: tile.minX, y: full.height - tile.minY - area.height, width: area.width, height: area.height)
                 webView.autoresizingMask = []
-                if saved.mask == [.width, .height] {
-                    webView.frame = host.bounds
-                } else {
-                    // An agent's own viewport size (resize), pinned to the top left as at full size, less the toolbar
-                    // band a tile doesn't have. The scale comes from the whole-point width, so the page's width is exact.
-                    let width = (saved.frame.width * scale).rounded(.down)
-                    scale = width / saved.frame.width
-                    let height = (max(0, saved.frame.height - topInset) * scale).rounded(.up)
-                    webView.frame = NSRect(x: 0, y: host.bounds.height - height, width: width, height: height)
-                }
+                // The content area, or an agent's own viewport size (resize) pinned to the top left as at full size, less
+                // the toolbar band a tile doesn't have. The scale comes from the whole-point width, so the page's width
+                // is exact.
+                let page = saved.mask == [.width, .height] ? full.size : saved.frame.size
+                let width = (page.width * area.width / full.width).rounded(.down)
+                let scale = width / page.width
+                let height = (max(0, page.height - topInset) * scale).rounded(.up)
+                webView.frame = NSRect(x: 0, y: area.height - height, width: width, height: height)
                 if abs(Self.viewScale(webView) - scale) > 0.0001 { Self.setViewScale(webView, scale) }
                 if let above = container.subviews.firstIndex(of: dashboard), let at = container.subviews.firstIndex(of: host), at < above {
                     container.addSubview(host, positioned: .above, relativeTo: dashboard)
                 }
             } else if let saved = untiled.removeValue(forKey: key) {
-                Self.setViewScale(webView, 1)
                 host.frame = full
                 host.autoresizingMask = [.width, .height]
                 webView.autoresizingMask = saved.mask
                 webView.frame = saved.mask == [.width, .height] ? host.bounds
                     : NSRect(x: 0, y: host.bounds.height - saved.frame.height, width: saved.frame.width, height: saved.frame.height)
+                Self.setViewScale(webView, 1)
                 if open { container.addSubview(host, positioned: .below, relativeTo: dashboard) }
             }
         }
@@ -230,13 +230,26 @@ final class MainWindow: NSObject, NSWindowDelegate {
     /// Without the SPI tiles stay pictures: a web view sized to its tile would lay the page out for a tiny window.
     static let canScale = WKWebView.instancesRespond(to: NSSelectorFromString("_setViewScale:"))
         && WKWebView.instancesRespond(to: NSSelectorFromString("_viewScale"))
+        && WKWebView.instancesRespond(to: NSSelectorFromString("_setLayoutMode:"))
 
     /// WebKit SPI: lays the page out at frame / scale and draws it scaled, mapping events itself. Input.swift scales by it.
     static func setViewScale(_ webView: WKWebView, _ scale: CGFloat) {
         typealias Set = @convention(c) (AnyObject, Selector, CGFloat) -> Void
         let selector = NSSelectorFromString("_setViewScale:")
         guard webView.responds(to: selector) else { return }
+        // Mode first, since it sizes the layout from the scale; back at 1 it goes last.
+        if scale != 1 { setLayoutMode(webView, 2) }
         unsafeBitCast(webView.method(for: selector), to: Set.self)(webView, selector, scale)
+        if scale == 1 { setLayoutMode(webView, 0) }
+    }
+
+    /// _WKLayoutMode: 0 lays the page out at the view's own size, 2 at that size / view scale. With the scale alone the
+    /// page was laid out as wide as the tile and then shrunk too, into the tile's corner.
+    private static func setLayoutMode(_ webView: WKWebView, _ mode: Int) {
+        typealias Set = @convention(c) (AnyObject, Selector, Int) -> Void
+        let selector = NSSelectorFromString("_setLayoutMode:")
+        guard webView.responds(to: selector) else { return }
+        unsafeBitCast(webView.method(for: selector), to: Set.self)(webView, selector, mode)
     }
 
     static func viewScale(_ webView: WKWebView) -> CGFloat {
