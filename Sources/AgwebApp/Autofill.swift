@@ -291,7 +291,10 @@ extension MainWindow {
         let view = AutofillView(vault: .shared, page: page,
                                 fill: { [weak self] login, part in await self?.model.onAutofill?(login, part, tabID) ?? .failure(Failure("The window closed.")) },
                                 close: { [weak self] in self?.autofillPopover.performClose(nil) })
-        autofillPopover.contentViewController = NSHostingController(rootView: view)
+        let hosting = NSHostingController(rootView: view)
+        // The popover grows and shrinks with what the view shows: the logins arrive after it opens.
+        hosting.sizingOptions = [.preferredContentSize]
+        autofillPopover.contentViewController = hosting
         // The button, while the toolbar shows it; else the top of the page.
         if autofillButton.window === window, !autofillButton.isHiddenOrHasHiddenAncestor {
             autofillPopover.show(relativeTo: autofillButton.bounds, of: autofillButton, preferredEdge: .maxY)
@@ -312,6 +315,7 @@ struct AutofillView: View {
     @State private var note = ""
     @State private var failed = false
     @State private var busy = false
+    @State private var listHeight: CGFloat = 0
     @FocusState private var typing: Bool
 
     var body: some View {
@@ -373,12 +377,15 @@ struct AutofillView: View {
             if vault.logins.isEmpty {
                 Text("No logins in Bitwarden for this site.").foregroundStyle(.secondary)
             } else {
+                // As tall as its rows, up to a height that scrolls: a scroll view by itself asks for no height, and
+                // the popover would stay the size it opened at.
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(vault.logins) { login in row(login) }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
                 }
-                .frame(maxHeight: 360)
+                .frame(height: min(max(listHeight, 40), 440))
                 .disabled(busy)
             }
         }
