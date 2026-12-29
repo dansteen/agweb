@@ -281,8 +281,14 @@ extension Browser {
         let logins = Vault.shared.logins
         let last = autofillCycles[tabID].flatMap { $0.site == site ? $0 : nil }
         let arguments: [String: Any] = ["username": NSNull(), "password": NSNull(), "code": NSNull(), "probe": true, "afterPassword": last?.passwordFilled ?? false]
-        // The frame with the keyboard first (a sign-in form in a cross-origin frame), then the page.
+        // The frame with the keyboard first (a sign-in form on another host of the site), then the page. A frame from
+        // another site gets nothing: a click in an ad gives it the keyboard, and nobody saw where the login would go.
         var frame = await tab.focusedFrame()
+        var stranger: String?
+        if let host = frame?.info.securityOrigin.host, host.isEmpty || Bitwarden.baseDomain(of: host) != site {
+            stranger = host.isEmpty ? "another site" : host
+            frame = nil
+        }
         var answer = try? await tab.call(PageScripts.autofill, arguments, frame: frame)
         if answer == nil, frame != nil {
             frame = nil
@@ -290,7 +296,8 @@ extension Browser {
         }
         guard let answer, let probe = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: String],
               let part = probe["part"].flatMap(AutofillPart.init(rawValue:)), let fields = probe["fields"] else {
-            return .failure(Failure("No login fields on this page; click a field first."))
+            return .failure(Failure(stranger.map { "The keyboard is in a frame from \($0); the key in the toolbar can fill it." }
+                ?? "No login fields on this page; click a field first."))
         }
         let word = part == .login ? "username and password" : part == .code ? "authenticator code" : part.rawValue
         guard let login = AutofillCycle.next(among: logins, part: part, fields: fields, site: site, last: last) else {
