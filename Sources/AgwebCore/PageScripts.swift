@@ -702,10 +702,12 @@ public enum PageScripts {
     /// place, each optional. A lone value goes into the focused field when that is one it could belong in, else into
     /// the field found for it; a username and password together go to the login form's two fields. Every field filled
     /// is marked secret, so snapshots hide its value. Returns what was filled, as words for the person.
+    /// Only fields the person can see count (`seen`): sites with one field per step keep the others in the page,
+    /// transparent, off its edge or in a box of no height.
     /// With `probe` nothing is placed: the answer is JSON, `part` (what this page takes now: login, username,
     /// password or code; `afterPassword` says the password went in already, so a field that says nothing about
-    /// itself is the code's) and `fields`, a name for the fields that part would fill, the same for the same
-    /// elements of one document and never for others.
+    /// itself is the code's), `code` when a code's field shows beside those, and `fields`, a name for the fields that
+    /// would be filled: the same for the same elements of one document in the same role, and never for others.
     public static let autofill = """
     const W = window.__agweb || (window.__agweb = { refs: new Map(), ids: new WeakMap(), next: 0, doc: Math.random().toString(36).slice(2) });
     const focusedIn = (doc) => {
@@ -714,23 +716,50 @@ public enum PageScripts {
       try { if ((a?.tagName === 'IFRAME' || a?.tagName === 'FRAME') && a.contentDocument) return focusedIn(a.contentDocument); } catch {}
       return a;
     };
+    // `faint`: a transparent field counts, as when the page draws digit boxes over the input that takes the keys. Only
+    // a code's: a step's username or password keeps the keyboard after it has faded out.
+    const seen = (el, faint) => {
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: !faint })) return false;
+      if (!faint && el.closest('[inert], [aria-hidden="true"]')) return false;
+      const view = el.ownerDocument.defaultView, page = el.ownerDocument.scrollingElement ?? el.ownerDocument.documentElement;
+      const r = el.getBoundingClientRect();
+      let left = r.left, top = r.top, right = r.right, bottom = r.bottom, position = view.getComputedStyle(el).position;
+      // What the boxes around it cut off; one that scrolls can bring it back, unless it has no size itself.
+      for (let box = el.parentElement ?? el.getRootNode().host; box && position !== 'fixed'; box = box.parentElement ?? box.getRootNode().host) {
+        if (box === el.ownerDocument.body || box === el.ownerDocument.documentElement) break;
+        const s = view.getComputedStyle(box);
+        if (position === 'absolute' && s.position === 'static' && s.transform === 'none') continue;
+        position = s.position;
+        const cuts = (v) => v === 'hidden' || v === 'clip', b = box.getBoundingClientRect();
+        if (cuts(s.overflowX) || (s.overflowX !== 'visible' && b.width < 2)) { left = Math.max(left, b.left); right = Math.min(right, b.right); }
+        if (cuts(s.overflowY) || (s.overflowY !== 'visible' && b.height < 2)) { top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom); }
+      }
+      if (right - left < 2 || bottom - top < 2) return false;
+      // Off the page's edges, where no scrolling leads. A fixed box doesn't scroll at all.
+      if (position === 'fixed') return right > 0 && bottom > 0 && left < view.innerWidth && top < view.innerHeight;
+      const x = view.scrollX, y = view.scrollY, wide = ['hidden', 'clip'].includes(view.getComputedStyle(page).overflowX) || ['hidden', 'clip'].includes(view.getComputedStyle(el.ownerDocument.body ?? page).overflowX);
+      return right + x > 0 && bottom + y > 0 && left + x < (wide ? view.innerWidth : Math.max(page.scrollWidth, view.innerWidth));
+    };
     const collect = (root, out) => {
       for (const el of root.querySelectorAll('*')) {
         if (el.tagName === 'INPUT') out.push(el);
         if (el.shadowRoot) collect(el.shadowRoot, out);
-        if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { try { if (el.contentDocument) collect(el.contentDocument, out); } catch {} }
+        if ((el.tagName === 'IFRAME' || el.tagName === 'FRAME') && seen(el, false)) { try { if (el.contentDocument) collect(el.contentDocument, out); } catch {} }
       }
       return out;
-    };
-    const usable = (el) => {
-      const r = el.getBoundingClientRect(), s = el.ownerDocument.defaultView.getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && !el.disabled && !el.readOnly;
     };
     const kind = (el) => (el.getAttribute('type') || 'text').toLowerCase();
     const textual = (el) => el?.tagName === 'INPUT' && ['text', 'email', 'tel', 'search', 'url', 'number'].includes(kind(el));
     const hint = (el) => [el.autocomplete, el.name, el.id, el.getAttribute('aria-label'), el.placeholder].join(' ').toLowerCase();
-    const inputs = collect(document, []).filter(usable);
+    const isSurelyCode = (el) => /one-time-code/.test(el.autocomplete) || /otp|totp|2fa|mfa|authenticator/.test(hint(el));
+    const takesCode = (el) => textual(el) && (isSurelyCode(el) || (el.maxLength > 0 && el.maxLength <= 8));
     const focused = focusedIn(document);
+    const usable = (el, faint) => !el.disabled && !el.readOnly && seen(el, faint === true || (el === focused && takesCode(el)));
+    const all = collect(document, []);
+    let inputs = all.filter((el) => usable(el));
+    if (!inputs.some((el) => textual(el) || kind(el) === 'password')) inputs = all.filter((el) => isSurelyCode(el) && usable(el, true));
+    const isSearch = (el) => kind(el) === 'search' || /search|query|\\bq\\b/.test(hint(el));
+    const isUser = (el) => kind(el) === 'email' || /user|email|login|account|ident/.test(hint(el));
     const passwords = inputs.filter((el) => kind(el) === 'password');
     const put = (el, text) => {
       el.focus();
@@ -747,23 +776,35 @@ public enum PageScripts {
     const usernameField = (lone) => {
       if (lone && textual(focused) && usable(focused)) return focused;
       const first = passwords[0];
-      const before = first ? inputs.slice(0, inputs.indexOf(first)).filter(textual) : [];
-      const inForm = first?.form ? before.filter((el) => el.form === first.form) : before;
-      return inForm.at(-1) ?? before.at(-1)
+      const before = first ? inputs.slice(0, inputs.indexOf(first)).filter((el) => textual(el) && !isSurelyCode(el)) : [];
+      const inForm = first?.form ? before.filter((el) => el.form === first.form) : [];
+      // Outside the password's form only a field that says it is one: the other may be the page's search box.
+      return inForm.at(-1) ?? before.filter(isUser).at(-1) ?? (first?.form ? undefined : before.filter((el) => !isSearch(el)).at(-1))
         ?? inputs.find((el) => textual(el) && /\\b(username|email)\\b/.test(el.autocomplete))
         ?? inputs.find((el) => kind(el) === 'email')
-        ?? inputs.find((el) => textual(el) && /user|email|login|account|ident/.test(hint(el)))
+        ?? inputs.find((el) => textual(el) && isUser(el))
         ?? (textual(focused) && usable(focused) ? focused : undefined);
     };
+    // After the password a page's only text field is the code's, whatever it says.
+    const onlyField = () => { const rest = inputs.filter((el) => textual(el) && !isSearch(el) && !isUser(el)); return rest.length === 1 ? rest[0] : undefined; };
     const codeField = () => (focused?.tagName === 'INPUT' && usable(focused) && (textual(focused) || kind(focused) === 'password') ? focused : null)
       ?? inputs.find((el) => /one-time-code/.test(el.autocomplete))
-      ?? inputs.find((el) => (textual(el) || kind(el) === 'password') && /otp|totp|2fa|mfa|verif|token|code/.test(hint(el)));
+      ?? inputs.find((el) => (textual(el) || kind(el) === 'password') && /otp|totp|2fa|mfa|verif|token|code/.test(hint(el)))
+      ?? (afterPassword || !probe ? onlyField() : undefined);
+    // A code's field beside the password, sure of itself: "code" alone may be a voucher's.
+    const codeBeside = (taken) => inputs.find((el) => (textual(el) || kind(el) === 'password') && isSurelyCode(el) && !taken.includes(el));
+    const putCode = (field) => {
+      // One box per digit: the code goes across the boxes from the one found.
+      const boxes = field.maxLength === 1 ? inputs.slice(inputs.indexOf(field)).filter((el) => el.maxLength === 1).slice(0, code.length) : [];
+      if (boxes.length === code.length) boxes.forEach((el, i) => put(el, code[i])); else put(field, code);
+      done.push('code');
+    };
+    const done = [];
     if (probe) {
       const marks = (W.autofillFields ||= new WeakMap());
-      const mark = (el) => { if (!marks.has(el)) marks.set(el, W.autofillNext = (W.autofillNext || 0) + 1); return marks.get(el) + kind(el); };
+      const mark = (el) => { if (!marks.has(el)) marks.set(el, W.autofillNext = (W.autofillNext || 0) + 1); return [marks.get(el), kind(el), el.name, el.autocomplete].join('/'); };
       const says = (el, what) => what.test(hint(el));
       const isCode = (el) => /one-time-code/.test(el.autocomplete) || (says(el, /otp|totp|2fa|mfa|verif|token|code/) && !says(el, /post|zip|country|promo|coupon|discount/));
-      const isUser = (el) => kind(el) === 'email' || says(el, /user|email|login|account|ident/);
       const at = textual(focused) && usable(focused) ? focused : null;
       const pass = passwordField();
       let part;
@@ -775,9 +816,12 @@ public enum PageScripts {
       else if (codeField()) part = 'code';
       else throw new Error('no login fields on this page; click a field first');
       const fields = part === 'login' ? [usernameField(false), pass] : part === 'password' ? [pass] : part === 'code' ? [codeField()] : [usernameField(true)];
-      return JSON.stringify({ part, fields: (W.doc ||= Math.random().toString(36).slice(2)) + ':' + fields.filter(Boolean).map(mark).join(',') });
+      const beside = part === 'code' ? undefined : codeBeside(fields);
+      fields.push(beside);
+      return JSON.stringify({ part, ...(beside ? { code: 'beside' } : {}), fields: (W.doc ||= Math.random().toString(36).slice(2)) + ':' + part + ':' + fields.filter(Boolean).map(mark).join(',') });
     }
-    const done = [];
+    // Found before anything is placed: filling moves the focus the fields are found by.
+    const beside = code != null && (username != null || password != null) ? codeBeside([usernameField(password == null), passwordField()]) : undefined;
     if (username != null && password != null) {
       const user = usernameField(false), pass = passwordField();
       if (!user && !pass) throw new Error('no login fields on this page; click a field, then fill it by itself');
@@ -794,11 +838,9 @@ public enum PageScripts {
     } else if (code != null) {
       const field = codeField();
       if (!field) throw new Error('no code field found; click the field first');
-      // One box per digit: the code goes across the boxes from the one found.
-      const boxes = field.maxLength === 1 ? inputs.slice(inputs.indexOf(field)).filter((el) => el.maxLength === 1).slice(0, code.length) : [];
-      if (boxes.length === code.length) boxes.forEach((el, i) => put(el, code[i])); else put(field, code);
-      done.push('code');
+      putCode(field);
     }
+    if (beside) putCode(beside);
     return done.join(' and ');
     """
 

@@ -60,6 +60,12 @@ public struct AutofillCycle: Sendable, Equatable {
         self.passwordFilled = passwordFilled
     }
 
+    /// The memory after `login`'s `part` went into `fields`. A username by itself starts a new sign-in.
+    public static func after(_ last: AutofillCycle?, login: VaultLogin, part: AutofillPart, fields: String, site: String) -> AutofillCycle {
+        let before = last?.site == site && last?.loginID == login.id && last?.passwordFilled == true
+        return AutofillCycle(site: site, loginID: login.id, fields: fields, passwordFilled: part == .login || part == .password || (before && part == .code))
+    }
+
     /// The login the shortcut fills now: the first, the one after the last (around to the first again) when the
     /// fields are those just filled, else the last one once more. Nil when no login has the part, or the last one
     /// lacks it: another account's password or code must not follow this one's username.

@@ -304,7 +304,7 @@ extension Browser {
             let current = last.flatMap { last in logins.first { $0.id == last.loginID } }
             return .failure(Failure(current.map { "\(Self.title($0)) has no \(word)." } ?? "No login for this site has a \(word)."))
         }
-        let result = await place(login, part, in: tab, frame: frame)
+        let result = await place(login, part, withCode: probe["code"] != nil && login.has(.code), in: tab, frame: frame)
         guard case .success(let filled) = result else { return result }
         remember(login, part, fields: fields, site: site, tabID: tabID)
         let able = logins.filter { $0.has(part) }
@@ -355,12 +355,10 @@ extension Browser {
     }
 
     private func remember(_ login: VaultLogin, _ part: AutofillPart, fields: String, site: String, tabID: Int) {
-        let last = autofillCycles[tabID]
-        let before = last?.site == site && last?.loginID == login.id && last?.passwordFilled == true
-        autofillCycles[tabID] = AutofillCycle(site: site, loginID: login.id, fields: fields, passwordFilled: before || part == .login || part == .password)
+        autofillCycles[tabID] = AutofillCycle.after(autofillCycles[tabID], login: login, part: part, fields: fields, site: site)
     }
 
-    private func place(_ login: VaultLogin, _ part: AutofillPart, in tab: Tab, frame: Frame?) async -> Result<String, Failure> {
+    private func place(_ login: VaultLogin, _ part: AutofillPart, withCode: Bool = false, in tab: Tab, frame: Frame?) async -> Result<String, Failure> {
         var arguments: [String: Any] = ["username": NSNull(), "password": NSNull(), "code": NSNull(), "probe": false, "afterPassword": false]
         switch part {
         case .login:
@@ -375,6 +373,11 @@ extension Browser {
             arguments["password"] = login.password
         case .code:
             guard let code = await Vault.shared.code(for: login) else { return .failure(Failure("Bitwarden gave no code for \(login.name).")) }
+            arguments["code"] = code
+            hideInReplies(code)
+        }
+        // A code's field beside the password; a vault that gives none leaves it to the person.
+        if withCode, part != .code, let code = await Vault.shared.code(for: login) {
             arguments["code"] = code
             hideInReplies(code)
         }
