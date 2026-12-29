@@ -24,6 +24,10 @@ final class BrowserModel {
     @ObservationIgnored var onDisplay: ((Int) -> Void)?
     /// The person's autofill menu: fill part of a login into the tab with this id (Autofill.swift).
     @ObservationIgnored var onAutofill: ((VaultLogin, AutofillPart, Int) async -> Result<String, Failure>)?
+    /// Its shortcut: fill what the tab with this id takes now, from the login whose turn it is.
+    @ObservationIgnored var onAutofillNext: ((Int) async -> Result<String, Failure>)?
+    /// Its copy buttons: part of a login onto the clipboard.
+    @ObservationIgnored var onAutofillCopy: ((VaultLogin, AutofillPart) async -> Result<String, Failure>)?
     @ObservationIgnored var onCloseTab: ((Tab) -> Void)?
     @ObservationIgnored var onCloseWorkspace: ((Workspace) -> Void)?
     @ObservationIgnored var onNewTab: ((Workspace?) -> Void)?

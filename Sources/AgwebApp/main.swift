@@ -183,7 +183,8 @@ private func makeMainMenu(target: MainWindow, settings: SettingsWindow, about: A
         item("Find Previous", #selector(MainWindow.findPrevious(_:)), "g", [.command, .shift], to: target),
         .separator(),
         // Its shortcut is the person's (Settings ▸ Passwords).
-        AutofillShortcut.configure(item("AutoFill Login…", #selector(MainWindow.showAutofill(_:)), "", to: target)),
+        AutofillShortcut.configure(item("AutoFill Login", #selector(MainWindow.fillAutofill(_:)), "", to: target)),
+        item("Show Logins…", #selector(MainWindow.showAutofill(_:)), "", to: target),
     ])
     submenu("View", [
         item("Dashboard", #selector(MainWindow.toggleDashboard(_:)), "d", to: target),

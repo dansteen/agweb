@@ -15,14 +15,60 @@ public struct VaultLogin: Sendable, Equatable, Identifiable {
     public let totp: String
     /// Passkeys saved with the item. Shown, not usable: a passkey needs a WebAuthn authenticator, which agweb is not.
     public let passkeys: Int
+    /// The addresses saved with the item, as written there: "https://example.com/login", "example.com".
+    public let uris: [String]
 
-    public init(id: String, name: String, username: String, password: String, totp: String = "", passkeys: Int = 0) {
+    public init(id: String, name: String, username: String, password: String, totp: String = "", passkeys: Int = 0, uris: [String] = []) {
         self.id = id
         self.name = name
         self.username = username
         self.password = password
         self.totp = totp
         self.passkeys = passkeys
+        self.uris = uris
+    }
+
+    /// Whether the login has what `part` fills.
+    public func has(_ part: AutofillPart) -> Bool {
+        switch part {
+        case .login: !username.isEmpty || !password.isEmpty
+        case .username: !username.isEmpty
+        case .password: !password.isEmpty
+        case .code: !totp.isEmpty
+        }
+    }
+}
+
+/// What a fill places: the username and password together, or one value.
+public enum AutofillPart: String, Sendable { case login, username, password, code }
+
+/// The shortcut's memory for one tab: the login it filled last and the fields that got it. The same fields again
+/// mean "not this one, the next"; other fields (the password step after the username's, the code page after that)
+/// mean "the rest of the same login".
+public struct AutofillCycle: Sendable, Equatable {
+    public var site: String
+    public var loginID: String
+    /// The fields filled, as the page script names them; empty after a fill from the menu, which matches none.
+    public var fields: String
+    /// The login's password is in: an unlabelled field after it is taken for the code's.
+    public var passwordFilled: Bool
+
+    public init(site: String, loginID: String, fields: String, passwordFilled: Bool) {
+        self.site = site
+        self.loginID = loginID
+        self.fields = fields
+        self.passwordFilled = passwordFilled
+    }
+
+    /// The login the shortcut fills now: the first, the one after the last (around to the first again) when the
+    /// fields are those just filled, else the last one once more. Nil when no login has the part, or the last one
+    /// lacks it: another account's password or code must not follow this one's username.
+    public static func next(among logins: [VaultLogin], part: AutofillPart, fields: String, site: String, last: AutofillCycle?) -> VaultLogin? {
+        let able = logins.filter { $0.has(part) }
+        guard let last, last.site == site, let lastIndex = logins.firstIndex(where: { $0.id == last.loginID }) else { return able.first }
+        guard last.fields == fields, !fields.isEmpty else { return logins[lastIndex].has(part) ? logins[lastIndex] : nil }
+        if let index = able.firstIndex(where: { $0.id == last.loginID }) { return able[(index + 1) % able.count] }
+        return logins[lastIndex...].first { $0.has(part) } ?? able.first
     }
 }
 
@@ -36,14 +82,15 @@ public enum Bitwarden {
         return State(rawValue: status)
     }
 
-    /// `bw list items --url URL`: the logins among them (type 1), by name. Cards, notes and identities are left out.
+    /// `bw list items`: the logins among them (type 1), by name. Cards, notes and identities are left out.
     public static func logins(fromItems data: Data) throws -> [VaultLogin] {
         guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw Failure("Bitwarden's answer is not a list of items") }
         return items.compactMap { item -> VaultLogin? in
             guard item["type"] as? Int == 1, let id = item["id"] as? String, let login = item["login"] as? [String: Any] else { return nil }
             return VaultLogin(id: id, name: item["name"] as? String ?? "", username: login["username"] as? String ?? "",
                               password: login["password"] as? String ?? "", totp: login["totp"] as? String ?? "",
-                              passkeys: (login["fido2Credentials"] as? [Any])?.count ?? 0)
+                              passkeys: (login["fido2Credentials"] as? [Any])?.count ?? 0,
+                              uris: (login["uris"] as? [[String: Any]] ?? []).compactMap { $0["uri"] as? String })
         }.sorted { ($0.name.lowercased(), $0.username.lowercased()) < ($1.name.lowercased(), $1.username.lowercased()) }
     }
 
@@ -65,12 +112,68 @@ public enum Bitwarden {
         return parts.string
     }
 
-    /// The cache's key: scheme, host and port. A login page and the code page after it share it, so the second fill
-    /// doesn't wait; items matched by a longer path prefix are the price.
-    public static func origin(of page: String) -> String? {
+    /// The site a page belongs to, which logins are matched by and the cache is kept by: its host's base domain,
+    /// whatever the scheme, port and subdomain. A login page, the single sign-on host it sends to and the code page
+    /// after that share it. Nil for pages no login belongs to.
+    public static func site(of page: String) -> String? {
         guard let parts = URLComponents(string: page), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
-        return "\(scheme)://\(host)" + (parts.port.map { ":\($0)" } ?? "")
+              let host = parts.host, !host.isEmpty else { return nil }
+        return baseDomain(of: host)
+    }
+
+    /// The host of an address saved with a login: "https://example.com/login" and a bare "example.com" alike. Nil
+    /// for app addresses (androidapp://) and text that is no address.
+    public static func host(ofURI uri: String) -> String? {
+        let text = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let parts = URLComponents(string: text.contains("://") ? text : "https://" + text),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
+        return host.hasSuffix(".") ? String(host.dropLast()) : host
+    }
+
+    /// Second-level names registries sell under with a country's two letters: example.co.uk, example.com.au.
+    private static let secondLevels: Set<String> = ["co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go", "gob", "mil", "nom", "ltd", "plc", "sch", "nhs", "govt"]
+
+    /// Hosts whose every subdomain is somebody else's site; a login for one is not offered on its neighbours.
+    private static let sharedSuffixes = ["github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app", "firebaseapp.com",
+                                         "appspot.com", "herokuapp.com", "azurewebsites.net", "cloudfront.net", "amazonaws.com", "blogspot.com",
+                                         "wordpress.com", "fly.dev", "onrender.com", "ngrok.io", "ngrok.app", "ngrok-free.app", "glitch.me", "replit.app", "r2.dev"]
+
+    /// The part of a host its owner registered: example.com for login.example.com, example.co.uk for www.example.co.uk.
+    /// Worked out from the name's shape, not the whole public suffix list: a miss shows a login or two more, or less.
+    /// Addresses in digits and one-word hosts (localhost) are their own.
+    public static func baseDomain(of host: String) -> String {
+        var host = host.lowercased()
+        if host.hasSuffix(".") { host.removeLast() }
+        let labels = host.split(separator: ".").map(String.init)
+        guard labels.count > 2, !host.contains(":"), !labels.allSatisfy({ $0.allSatisfy(\.isNumber) }) else { return host }
+        if let shared = sharedSuffixes.first(where: { host.hasSuffix("." + $0) }) {
+            return labels.suffix(shared.split(separator: ".").count + 1).joined(separator: ".")
+        }
+        let twoPart = labels[labels.count - 1].count == 2 && secondLevels.contains(labels[labels.count - 2])
+        return labels.suffix(twoPart ? 3 : 2).joined(separator: ".")
+    }
+
+    /// Whether one of the login's addresses is on `site`.
+    public static func matches(_ login: VaultLogin, site: String) -> Bool {
+        login.uris.contains { host(ofURI: $0).map(baseDomain(of:)) == site }
+    }
+
+    /// The logins offered on a page: those Bitwarden matched itself (`--url`: its own rules, equivalent domains
+    /// included) and those found by the site's name (`--search`) with an address on the site, each once. The ones
+    /// saved for this very host come first, since the shortcut fills the first.
+    public static func offered(matched: [VaultLogin], found: [VaultLogin], site: String, host: String) -> [VaultLogin] {
+        var seen = Set<String>()
+        let all = (matched + found.filter { matches($0, site: site) }).filter { seen.insert($0.id).inserted }
+        return ranked(all, host: host)
+    }
+
+    /// By name, the logins with an address on `host` itself before those for the rest of its site.
+    public static func ranked(_ logins: [VaultLogin], host: String) -> [VaultLogin] {
+        let host = host.lowercased()
+        func key(_ login: VaultLogin) -> (Int, String, String) {
+            (login.uris.contains { self.host(ofURI: $0) == host } ? 0 : 1, login.name.lowercased(), login.username.lowercased())
+        }
+        return logins.sorted { key($0) < key($1) }
     }
 }
 
@@ -82,15 +185,15 @@ public struct VaultCache: Sendable {
 
     public init(lifetime: TimeInterval = 300) { self.lifetime = lifetime }
 
-    public func logins(for origin: String, now: Date = Date()) -> [VaultLogin]? {
-        guard let entry = entries[origin], now.timeIntervalSince(entry.at) < lifetime, now >= entry.at else { return nil }
+    public func logins(for site: String, now: Date = Date()) -> [VaultLogin]? {
+        guard let entry = entries[site], now.timeIntervalSince(entry.at) < lifetime, now >= entry.at else { return nil }
         return entry.logins
     }
 
-    public mutating func store(_ logins: [VaultLogin], for origin: String, now: Date = Date()) {
+    public mutating func store(_ logins: [VaultLogin], for site: String, now: Date = Date()) {
         // The expired ones go whenever something is stored, so passwords of sites long left don't stay in memory.
         entries = entries.filter { now.timeIntervalSince($0.value.at) < lifetime }
-        entries[origin] = (logins, now)
+        entries[site] = (logins, now)
     }
 
     public mutating func clear() { entries.removeAll() }

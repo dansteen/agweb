@@ -81,7 +81,7 @@ struct SettingsView: View {
                 if !recorder.note.isEmpty { Text(recorder.note).font(.caption).foregroundStyle(.red) }
                 TextField("Path to bw", text: $bitwardenCLI, prompt: Text("found automatically"))
                 TextField("Unlock command", text: $bitwardenUnlock, prompt: Text("none: Touch ID, else the master password"))
-                Text("The key in the toolbar fills logins for the page you are on; agents can't use it. It unlocks with Touch ID when the Bitwarden app is running with biometric unlock on (bw 2026.11.2 or later), else with your master password; an unlock command, if you name one, prints a session key instead. The key appears after a restart once bw is installed.")
+                Text("The key in the toolbar lists the logins for the site you are on, to fill or copy; the shortcut fills straight away, the next login when pressed again and the same one on the password or code step. Agents can't use either. It unlocks with Touch ID when the Bitwarden app is running with biometric unlock on (bw 2026.11.2 or later), else with your master password; an unlock command, if you name one, prints a session key instead. The key appears after a restart once bw is installed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Dashboard") {

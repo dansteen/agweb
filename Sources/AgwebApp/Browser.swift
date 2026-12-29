@@ -14,6 +14,8 @@ final class Browser {
 
     /// A value the person filled from their vault: agents' replies hide it like a `--secret-cmd` one.
     func hideInReplies(_ value: String) { secrets.insert(value) }
+    /// What the autofill shortcut filled last, by tab id (Autofill.swift).
+    var autofillCycles: [Int: AutofillCycle] = [:]
     /// Key presses under way, by workspace in parallel, and the tabs they made first responder (`stroke`).
     private var strokes: [UUID: WKWebView] = [:]
     private var pressed: [WKWebView] = []
@@ -46,6 +48,8 @@ final class Browser {
         model.onTileFrame = { [weak self] id, frame in self?.tileMoved(id, frame) }
         model.onCloseTab = { [weak self] tab in self?.closeTab(tab) }
         model.onAutofill = { [weak self] login, part, id in await self?.autofill(login, part, tabID: id) ?? .failure(Failure("agweb is quitting")) }
+        model.onAutofillNext = { [weak self] id in await self?.autofillNext(tabID: id) ?? .failure(Failure("agweb is quitting")) }
+        model.onAutofillCopy = { [weak self] login, part in await self?.autofillCopy(login, part) ?? .failure(Failure("agweb is quitting")) }
         model.onCloseWorkspace = { [weak self] workspace in self?.closeWorkspace(workspace) }
         model.onNewTab = { [weak self] workspace in self?.newTabFromUser(in: workspace) }
         model.onNewWorkspace = { [weak self] name, profile in
